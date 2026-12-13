@@ -12,6 +12,9 @@ import app.controlfinanciero.core.Money
 import app.controlfinanciero.data.SettingsStore
 import app.controlfinanciero.data.db.TxStatus
 import app.controlfinanciero.data.db.TxType
+import app.controlfinanciero.data.AppSettings
+import app.controlfinanciero.domain.AdviceInput
+import app.controlfinanciero.domain.Advisor
 import app.controlfinanciero.domain.Bills
 import app.controlfinanciero.domain.CategoryTree
 import app.controlfinanciero.domain.Ledger
@@ -43,7 +46,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 
     /** Una vez por semana, el domingo: cuánto se gastó en los últimos 7 días y en qué. */
-    private suspend fun weeklySummary(db: AppDatabase, notifier: Notifier) {
+    private suspend fun weeklySummary(db: AppDatabase, notifier: Notifier, settings: AppSettings) {
         val today = LocalDate.now()
         if (today.dayOfWeek != DayOfWeek.SUNDAY) return
         val prefs = applicationContext.getSharedPreferences("resumen_semanal", Context.MODE_PRIVATE)
@@ -68,7 +71,21 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val remaining = budgets.sumOf { it.limitCents - (spent[it.categoryId] ?: 0L) }
             if (remaining >= 0) " Te quedan ${Money.format(remaining)} del presupuesto del mes." else " Vas ${Money.format(-remaining)} sobre el presupuesto del mes."
         }
-        notifier.weeklySummary("Gastaste ${Money.format(week.sumOf { it.amountCents })} en ${week.size} movimientos. Lo más fuerte: $top.$left")
+        // El consejo más urgente de la semana, para que el resumen también diga qué hacer.
+        val advice = Advisor.advise(
+            AdviceInput(
+                today = today,
+                now = System.currentTimeMillis(),
+                accounts = db.accountDao().getAll(),
+                categories = db.categoryDao().getAll(),
+                txs = db.transactionDao().getAll(),
+                budgets = db.budgetDao().getAll(),
+                bills = db.billDao().getAll(),
+                autoBackup = settings.autoBackup,
+                lastBackupAt = settings.lastBackupAt,
+            ),
+        ).firstOrNull()?.let { " Lo primero: ${it.title}." }.orEmpty()
+        notifier.weeklySummary("Gastaste ${Money.format(week.sumOf { it.amountCents })} en ${week.size} movimientos. Lo más fuerte: $top.$left$advice")
     }
 
     override suspend fun doWork(): Result {
@@ -80,7 +97,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         delay(RECONNECT_GRACE_MS)
         CaptureHealth.problem(applicationContext)?.let { deps.notifier().captureDown(it) }
         runCatching { deps.budgetAlerts().check() }
-        if (settings.weeklySummary) weeklySummary(db, deps.notifier())
+        if (settings.weeklySummary) weeklySummary(db, deps.notifier(), settings)
 
         if (!settings.paymentReminders) return Result.success()
         val txs = db.transactionDao().getAll()
