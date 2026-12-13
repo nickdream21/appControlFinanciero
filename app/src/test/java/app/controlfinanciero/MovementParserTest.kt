@@ -128,4 +128,21 @@ class MovementParserTest {
         // Otra fuente pero fuera de la ventana.
         assertFalse(MovementParser.isCrossSourceDuplicate("sms", t, listOf("com.banco" to t - 10 * 60_000)))
     }
+
+    @Test
+    fun `consumo con tarjeta ya anotado no se duplica`() {
+        val zone = java.time.ZoneId.of("America/Lima")
+        fun at(day: Int, hour: Int) = java.time.LocalDateTime.of(2026, 12, day, hour, 0).atZone(zone).toInstant().toEpochMilli()
+        fun charge(id: Long, day: Int, hour: Int) = app.controlfinanciero.data.db.TransactionEntity(
+            id = id, amountCents = 4_841, type = app.controlfinanciero.data.db.TxType.EXPENSE, occurredAt = at(day, hour), accountId = 2,
+        )
+        // Importado del banco con fecha del mismo día (a mediodía) y el aviso llegó en la noche.
+        assertEquals(7L, MovementParser.alreadyEntered(at(12, 21), listOf(charge(7, 12, 12)), zone)?.id)
+        // El banco lo fechó al día siguiente: sigue siendo el mismo consumo.
+        assertEquals(7L, MovementParser.alreadyEntered(at(12, 21), listOf(charge(7, 13, 12)), zone)?.id)
+        // Mismo monto pero de hace tres días: es otra compra.
+        assertEquals(null, MovementParser.alreadyEntered(at(12, 21), listOf(charge(7, 9, 12)), zone))
+        // Entre dos candidatos gana el más cercano.
+        assertEquals(8L, MovementParser.alreadyEntered(at(12, 21), listOf(charge(7, 11, 12), charge(8, 12, 20)), zone)?.id)
+    }
 }

@@ -2,6 +2,9 @@ package app.controlfinanciero.capture
 
 import app.controlfinanciero.core.Money
 import app.controlfinanciero.core.normalizedKey
+import java.time.ZoneId
+import app.controlfinanciero.data.db.TransactionEntity
+import app.controlfinanciero.core.Dates
 import app.controlfinanciero.data.db.ParserRuleEntity
 import app.controlfinanciero.data.db.TxType
 import java.util.regex.Pattern
@@ -119,6 +122,18 @@ object MovementParser {
         windowMillis: Long = CROSS_SOURCE_WINDOW,
     ): Boolean = existing.any { (otherSource, at) ->
         otherSource != sourceKey && kotlin.math.abs(at - postedAt) <= windowMillis
+    }
+
+    /**
+     * Un consumo con tarjeta que ya está anotado: el mismo monto en la misma tarjeta, registrado a
+     * mano o importado del banco, con fecha de ese día o de los vecinos (el banco a veces fecha el
+     * consumo un día después). Devuelve el más cercano, o null si no hay.
+     */
+    fun alreadyEntered(postedAt: Long, entered: List<TransactionEntity>, zone: ZoneId = Dates.zone()): TransactionEntity? {
+        val day = Dates.toDate(postedAt, zone).toEpochDay()
+        return entered
+            .filter { kotlin.math.abs(Dates.toDate(it.occurredAt, zone).toEpochDay() - day) <= 1 }
+            .minByOrNull { kotlin.math.abs(it.occurredAt - postedAt) }
     }
 
     const val CROSS_SOURCE_WINDOW = 3 * 60_000L

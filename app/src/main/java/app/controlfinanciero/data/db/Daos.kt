@@ -98,6 +98,13 @@ interface TransactionDao {
     )
     suspend fun findCaptured(type: TxType, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
 
+    /** Cargos de una cuenta por ese mismo monto, registrados a mano o importados del banco. */
+    @Query(
+        "SELECT * FROM transactions WHERE accountId = :accountId AND type = 'EXPENSE' AND amountCents = :amountCents " +
+            "AND source IN ('MANUAL', 'INSTALLMENT') AND occurredAt BETWEEN :from AND :to",
+    )
+    suspend fun findEntered(accountId: Long, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND placeId IS NULL")
     suspend fun getWithoutPlace(): List<TransactionEntity>
 

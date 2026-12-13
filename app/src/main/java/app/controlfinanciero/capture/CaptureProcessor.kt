@@ -169,6 +169,20 @@ class CaptureProcessor @Inject constructor(
                 ?: return null
         }
 
+        // Consumo con tarjeta que ya se anotó a mano o al importar la captura del banco: no se
+        // duplica. Si el anotado no tenía ubicación, se le pone la de este aviso.
+        if (parsed.type == TxType.EXPENSE && accounts.firstOrNull { it.id == accountId }?.type == AccountType.CREDIT_CARD) {
+            val twoDays = 2 * 24 * 3_600_000L
+            val entered = txDao.findEntered(accountId, parsed.amountCents, raw.postedAt - twoDays, raw.postedAt + twoDays)
+            MovementParser.alreadyEntered(raw.postedAt, entered)?.let { existing ->
+                if (where != null && existing.latitude == null) {
+                    txDao.update(existing.copy(latitude = where.latitude, longitude = where.longitude))
+                }
+                dao.updateRaw(raw.id, RawStatus.DUPLICATE, existing.id)
+                return null
+            }
+        }
+
         val categoryId = parsed.party?.normalizedKey()?.let { dao.getMerchantRule(it) }?.categoryId
         val txId = txDao.insert(
             TransactionEntity(
