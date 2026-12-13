@@ -1,0 +1,21 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+*.iml
+*.apk
+*.aab
+*.jks
+*.keystore
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Claves y datos locales
+*.cfbk
+*.p12
+*.pem
+keystore.properties
+.env
+.claude/

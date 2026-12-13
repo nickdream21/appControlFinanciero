@@ -1,0 +1,254 @@
+package app.controlfinanciero.capture
+
+import androidx.room.withTransaction
+import app.controlfinanciero.core.normalizedKey
+import app.controlfinanciero.data.SeedData
+import app.controlfinanciero.data.SettingsStore
+import app.controlfinanciero.data.db.AccountType
+import app.controlfinanciero.data.db.AppDatabase
+import app.controlfinanciero.data.db.RawNotificationEntity
+import app.controlfinanciero.data.db.RawStatus
+import app.controlfinanciero.data.db.SourceKind
+import app.controlfinanciero.data.db.TransactionEntity
+import app.controlfinanciero.data.db.TxSource
+import app.controlfinanciero.data.db.TxStatus
+import app.controlfinanciero.data.db.TxType
+import app.controlfinanciero.domain.Channels
+import app.controlfinanciero.domain.GeoPoint
+import app.controlfinanciero.domain.OwnName
+import app.controlfinanciero.location.LocationProvider
+import app.controlfinanciero.location.PlaceResolver
+import android.util.Log
+import app.controlfinanciero.BuildConfig
+import app.controlfinanciero.notify.Notifier
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Convierte avisos (notificaciones y SMS) en movimientos por revisar. */
+@Singleton
+class CaptureProcessor @Inject constructor(
+    private val db: AppDatabase,
+    private val settings: SettingsStore,
+    private val notifier: Notifier,
+    private val location: LocationProvider,
+    private val placeResolver: PlaceResolver,
+) {
+    private val dao = db.captureDao()
+    private val txDao = db.transactionDao()
+    private val accountDao = db.accountDao()
+
+    // Los avisos llegan en ráfaga y desde hilos distintos; se procesan de uno en uno para que
+    // la detección de repetidos vea siempre el resultado del aviso anterior.
+    private val mutex = Mutex()
+
+    suspend fun onNotification(packageName: String, title: String?, text: String, postedAt: Long) {
+        val source = dao.getSource(packageName) ?: return
+        if (!source.enabled || source.kind != SourceKind.APP) return
+        // Solo en compilaciones de prueba y solo para las apps elegidas como fuente: muestra qué
+        // texto entrega el sistema, para ajustar las reglas. Los avisos de otras apps no se anotan.
+        if (BuildConfig.DEBUG) Log.i("Captura", "aviso de $packageName | titulo=$title | texto=$text | monto=${MovementParser.containsAmount(text)}")
+        val fullText = MovementParser.notificationText(title, text)
+        process(packageName, SourceKind.APP, sender = null, title = title, text = fullText, postedAt = postedAt)
+    }
+
+    suspend fun onSms(sender: String?, body: String, receivedAt: Long) {
+        val source = dao.getSource(SeedData.SMS_SOURCE_KEY) ?: return
+        if (!source.enabled) return
+        process(SeedData.SMS_SOURCE_KEY, SourceKind.SMS, sender, title = sender, text = body, postedAt = receivedAt)
+    }
+
+    /**
+     * Registra una constancia que el usuario compartió con la app. Devuelve false si esa misma
+     * constancia ya se había registrado.
+     */
+    suspend fun onVoucher(text: String, parsed: ParsedMovement, sourceKey: String, receivedAt: Long): Boolean = mutex.withLock {
+        if (dao.countSameText(sourceKey, text, 0) > 0) return@withLock false
+        val where = location.forMovement()
+        val created = db.withTransaction {
+            val raw = RawNotificationEntity(
+                sourceKey = sourceKey,
+                kind = SourceKind.APP,
+                sender = null,
+                title = "Constancia compartida",
+                text = text,
+                postedAt = receivedAt,
+                status = RawStatus.UNRECOGNIZED,
+            )
+            materialize(raw.copy(id = dao.insertRaw(raw)), parsed, where)
+        }
+        if (created != null && where != null) placeResolver.schedule()
+        created != null
+    }
+
+    /**
+     * Vuelve a leer los avisos no reconocidos con las reglas actuales. Se usa después de crear o
+     * corregir una regla. Devuelve cuántos se convirtieron en movimientos por revisar.
+     */
+    suspend fun reprocessUnrecognized(): Int = mutex.withLock {
+        val rules = dao.getRules()
+        var created = 0
+        for (raw in dao.getRawByStatus(RawStatus.UNRECOGNIZED)) {
+            val parsed = MovementParser.parse(raw.text, rules, raw.sourceKey) ?: continue
+            val title = db.withTransaction { materialize(raw, parsed, where = null) }
+            if (title != null) created++
+        }
+        created
+    }
+
+    private suspend fun process(
+        sourceKey: String,
+        kind: SourceKind,
+        sender: String?,
+        title: String?,
+        text: String,
+        postedAt: Long,
+    ) = mutex.withLock {
+        if (!MovementParser.containsAmount(text)) return@withLock
+        if (dao.countSameText(sourceKey, text, postedAt - MovementParser.SAME_TEXT_WINDOW) > 0) return@withLock
+        // El mismo aviso vuelve a llegar cuando el lector se reconecta y sigue en la barra. Ya se
+        // leyó una vez (aunque el movimiento se haya descartado), así que no se crea de nuevo.
+        if (dao.countPostedAt(sourceKey, postedAt) > 0) return@withLock
+
+        val parsed = MovementParser.parse(text, dao.getRules(), sourceKey)
+
+        // Un SMS de un número personal que menciona un monto no es un aviso del banco.
+        if (parsed == null && kind == SourceKind.SMS && !looksLikeBankSender(sender)) return@withLock
+
+        // La ubicación se pide antes de abrir la transacción para no retenerla mientras llega el GPS.
+        val where = if (parsed != null) location.forMovement() else null
+
+        val createdTitle = db.withTransaction {
+            val raw = RawNotificationEntity(
+                sourceKey = sourceKey,
+                kind = kind,
+                sender = sender,
+                title = title,
+                text = text,
+                postedAt = postedAt,
+                status = RawStatus.UNRECOGNIZED,
+            )
+            val rawId = dao.insertRaw(raw)
+            if (parsed == null) null else materialize(raw.copy(id = rawId), parsed, where)
+        }
+
+        if (parsed != null && createdTitle != null && settings.settings.first().captureAlerts) {
+            notifier.movementCaptured(parsed.type, parsed.amountCents, createdTitle)
+        }
+        if (createdTitle != null && where != null) placeResolver.schedule()
+        dao.pruneRaw(postedAt - RAW_RETENTION)
+    }
+
+    /**
+     * Crea el movimiento por revisar de un aviso ya guardado. Devuelve el texto para avisar al
+     * usuario, o null si resultó ser un repetido o no hay cuenta donde registrarlo.
+     * Debe llamarse dentro de una transacción.
+     */
+    private suspend fun materialize(raw: RawNotificationEntity, parsed: ParsedMovement, where: GeoPoint?): String? {
+        val window = MovementParser.CROSS_SOURCE_WINDOW
+        if (parsed.type != TxType.TRANSFER && OwnName.matches(parsed.party, settings.settings.first().ownerName)) {
+            return materializeOwnTransfer(raw, parsed)
+        }
+        val similar = txDao.findCaptured(parsed.type, parsed.amountCents, raw.postedAt - window, raw.postedAt + window)
+        if (MovementParser.isCrossSourceDuplicate(raw.sourceKey, raw.postedAt, similar.map { it.sourceKey to it.occurredAt })) {
+            dao.updateRaw(raw.id, RawStatus.DUPLICATE, similar.first().id)
+            return null
+        }
+
+        val accounts = accountDao.getAll().filter { !it.archived }
+        val card = accounts.firstOrNull { it.type == AccountType.CREDIT_CARD }
+        val accountId = if (parsed.creditCard && card != null) {
+            card.id
+        } else {
+            dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id } }
+                ?: accounts.firstOrNull { it.type == AccountType.BANK }?.id
+                ?: accounts.firstOrNull { it.type != AccountType.CREDIT_CARD }?.id
+                ?: accounts.firstOrNull()?.id
+                ?: return null
+        }
+
+        val categoryId = parsed.party?.normalizedKey()?.let { dao.getMerchantRule(it) }?.categoryId
+        val txId = txDao.insert(
+            TransactionEntity(
+                amountCents = parsed.amountCents,
+                type = parsed.type,
+                occurredAt = raw.postedAt,
+                accountId = accountId,
+                categoryId = categoryId,
+                merchant = parsed.party,
+                source = if (raw.kind == SourceKind.SMS) TxSource.SMS else TxSource.NOTIFICATION,
+                status = TxStatus.PENDING,
+                sourceKey = raw.sourceKey,
+                channel = app.controlfinanciero.domain.Channels.detect(
+                    // El título "Constancia compartida" es nuestro, no del aviso.
+                    if (raw.sourceKey == VoucherParser.SHARED_SOURCE || raw.title == "Constancia compartida") raw.text else listOfNotNull(raw.title, raw.text).joinToString(" "),
+                    raw.sourceKey,
+                    dao.getSource(raw.sourceKey)?.label,
+                ),
+                rawNotificationId = raw.id,
+                latitude = where?.latitude,
+                longitude = where?.longitude,
+            ),
+        )
+        dao.updateRaw(raw.id, RawStatus.PARSED, txId)
+        return parsed.party ?: parsed.ruleName
+    }
+
+    /**
+     * Plata que el usuario pasa entre sus propias cuentas (se plinea a sí mismo para pagar la
+     * tarjeta): no es ingreso ni gasto. El banco que la recibe y el que la envía pueden avisar los
+     * dos; el segundo aviso completa el primero en vez de duplicarlo.
+     */
+    private suspend fun materializeOwnTransfer(raw: RawNotificationEntity, parsed: ParsedMovement): String? {
+        val accounts = accountDao.getAll().filter { !it.archived && it.type != AccountType.CREDIT_CARD }
+        val known = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id } }
+        val incoming = parsed.type == TxType.INCOME
+        val window = MovementParser.CROSS_SOURCE_WINDOW
+
+        val other = txDao.findCaptured(TxType.TRANSFER, parsed.amountCents, raw.postedAt - window, raw.postedAt + window)
+            .firstOrNull { it.sourceKey != raw.sourceKey }
+        if (other != null) {
+            if (known != null && known != other.accountId && known != other.toAccountId) {
+                txDao.update(if (incoming) other.copy(toAccountId = known) else other.copy(accountId = known))
+            }
+            dao.updateRaw(raw.id, RawStatus.DUPLICATE, other.id)
+            return null
+        }
+
+        val here = known ?: accounts.firstOrNull { it.type == AccountType.BANK }?.id ?: accounts.firstOrNull()?.id
+        val there = accounts.firstOrNull { it.id != here }?.id
+        if (here == null || there == null) {
+            // Con una sola cuenta no hay entre qué mover: el total no cambia.
+            dao.updateRaw(raw.id, RawStatus.IGNORED, null)
+            return null
+        }
+        val txId = txDao.insert(
+            TransactionEntity(
+                amountCents = parsed.amountCents,
+                type = TxType.TRANSFER,
+                occurredAt = raw.postedAt,
+                accountId = if (incoming) there else here,
+                toAccountId = if (incoming) here else there,
+                source = if (raw.kind == SourceKind.SMS) TxSource.SMS else TxSource.NOTIFICATION,
+                status = TxStatus.PENDING,
+                sourceKey = raw.sourceKey,
+                channel = Channels.detect(raw.text, raw.sourceKey, dao.getSource(raw.sourceKey)?.label),
+                rawNotificationId = raw.id,
+            ),
+        )
+        dao.updateRaw(raw.id, RawStatus.PARSED, txId)
+        return "Entre tus cuentas"
+    }
+
+    /** Los bancos escriben desde códigos cortos o remitentes con letras, no desde celulares. */
+    private fun looksLikeBankSender(sender: String?): Boolean {
+        if (sender.isNullOrBlank()) return false
+        return sender.any { it.isLetter() } || sender.count { it.isDigit() } <= 6
+    }
+
+    private companion object {
+        const val RAW_RETENTION = 90L * 24 * 60 * 60 * 1000
+    }
+}

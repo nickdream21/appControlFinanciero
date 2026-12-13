@@ -1,0 +1,131 @@
+package app.controlfinanciero
+
+import app.controlfinanciero.capture.MovementParser
+import app.controlfinanciero.data.SeedData
+import app.controlfinanciero.data.db.ParserRuleEntity
+import app.controlfinanciero.data.db.TxType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Los textos de estas pruebas son aproximaciones de los avisos reales. Cuando haya capturas
+ * verdaderas de Yape, Plin y el banco, se agregan aquí tal cual llegan.
+ */
+class MovementParserTest {
+    private val rules = SeedData.rules.sortedByDescending { it.priority }
+
+    @Test fun yapeReceived() {
+        val parsed = MovementParser.parse("Yape! Juan Perez Q. te envió un pago por S/ 25.50", rules)
+        assertNotNull(parsed)
+        assertEquals(TxType.INCOME, parsed!!.type)
+        assertEquals(2550L, parsed.amountCents)
+        assertEquals("Juan Perez Q", parsed.party)
+    }
+
+    /** Formato real del aviso de Yape 3.72 al recibir un pago (nombre cambiado). */
+    @Test fun yapeReceivedRealNotification() {
+        val title = "Confirmación de Pago"
+        val body = "Yape! PEREZ QUISPE JUAN CARLOS te envió un pago por S/ 1.00"
+        assertEquals(body, MovementParser.notificationText(title, body))
+        for (text in listOf(body, "$title. $body")) {
+            val parsed = MovementParser.parse(text, rules)!!
+            assertEquals(TxType.INCOME, parsed.type)
+            assertEquals(100L, parsed.amountCents)
+            assertEquals("PEREZ QUISPE JUAN CARLOS", parsed.party)
+        }
+        assertEquals("Pago recibido S/ 5. De Ana", MovementParser.notificationText("Pago recibido S/ 5", "De Ana"))
+    }
+
+    /** Segundo formato real de Yape: sin "Yape!", nombre recortado y código de seguridad. */
+    @Test fun yapeReceivedWithSecurityCode() {
+        val body = "Carlos Per* te envió un pago por S/ 1. El cód. de seguridad es: 123"
+        val parsed = MovementParser.parse(MovementParser.notificationText("Confirmación de Pago", body), rules)!!
+        assertEquals(TxType.INCOME, parsed.type)
+        assertEquals(100L, parsed.amountCents)
+        assertEquals("Carlos Per", parsed.party)
+    }
+
+    @Test fun yapeSent() {
+        val parsed = MovementParser.parse("Yapeaste S/ 12 a Maria Lopez. Cod. de seguridad 123", rules)!!
+        assertEquals(TxType.EXPENSE, parsed.type)
+        assertEquals(1200L, parsed.amountCents)
+        assertEquals("Maria Lopez", parsed.party)
+    }
+
+    @Test fun plin() {
+        val received = MovementParser.parse("Te plinearon S/ 80.00. Carlos Ruiz te envió dinero con Plin", rules)!!
+        assertEquals(TxType.INCOME, received.type)
+        assertEquals(8000L, received.amountCents)
+
+        val sent = MovementParser.parse("Plineaste S/ 1,250.00 a Ana Torres", rules)!!
+        assertEquals(TxType.EXPENSE, sent.type)
+        assertEquals(125000L, sent.amountCents)
+        assertEquals("Ana Torres", sent.party)
+    }
+
+    @Test fun cardConsumption() {
+        val parsed = MovementParser.parse(
+            "BCP: Realizaste un consumo de S/ 45.90 con tu Tarjeta de Crédito Visa en TAMBO 2 LINCE. Mas info en la app.",
+            rules,
+        )!!
+        assertEquals(TxType.EXPENSE, parsed.type)
+        assertEquals(4590L, parsed.amountCents)
+        assertTrue(parsed.creditCard)
+        assertEquals("TAMBO 2 LINCE", parsed.party)
+    }
+
+    @Test fun depositsInDifferentWordings() {
+        for (text in listOf("Te abonaron S/ 1,500.00 en tu cuenta. Ref 8891", "Abono de S/ 1,500.00 en tu cuenta", "Te depositaron S/ 1,500.00")) {
+            val parsed = MovementParser.parse(text, rules)
+            assertNotNull(text, parsed)
+            assertEquals(TxType.INCOME, parsed!!.type)
+            assertEquals(150000L, parsed.amountCents)
+        }
+    }
+
+    @Test fun debitIsNotFlaggedAsCreditCard() {
+        val parsed = MovementParser.parse("Consumo de S/ 10.00 con tu tarjeta de débito en BODEGA", rules)!!
+        assertFalse(parsed.creditCard)
+    }
+
+    @Test fun unknownTextIsNotRecognized() {
+        assertNull(MovementParser.parse("Tu código de verificación es 482913", rules))
+        assertNull(MovementParser.parse("Aprovecha: 20% de descuento hasta S/ 50 este fin de semana", rules))
+    }
+
+    @Test fun amountDetection() {
+        assertTrue(MovementParser.containsAmount("Pago por S/20"))
+        assertTrue(MovementParser.containsAmount("Monto: PEN 1,200.00"))
+        assertFalse(MovementParser.containsAmount("Hola, ¿a qué hora llegas?"))
+        assertEquals(120000L, MovementParser.extractAmount("Monto: PEN 1,200.00"))
+        assertEquals(2000L, MovementParser.extractAmount("Pago por S/.20"))
+    }
+
+    @Test fun rulesBoundToASourceOnlyApplyThere() {
+        val bound = listOf(ParserRuleEntity(name = "Solo banco", keywords = "operacion", direction = TxType.EXPENSE, sourceKey = "banco"))
+        assertNull(MovementParser.parse("Operacion por S/ 5.00", bound, sourceKey = "otra"))
+        assertNotNull(MovementParser.parse("Operacion por S/ 5.00", bound, sourceKey = "banco"))
+    }
+
+    @Test fun disabledRulesAndBrokenPatternsAreSkipped() {
+        val disabled = listOf(ParserRuleEntity(name = "x", keywords = "pago", direction = TxType.EXPENSE, enabled = false))
+        assertNull(MovementParser.parse("Pago de S/ 5.00", disabled))
+
+        val broken = listOf(ParserRuleEntity(name = "x", keywords = "pago", pattern = "(sin cerrar", direction = TxType.EXPENSE))
+        assertEquals(500L, MovementParser.parse("Pago de S/ 5.00", broken)!!.amountCents)
+    }
+
+    @Test fun crossSourceDuplicates() {
+        val t = 1_000_000_000L
+        // Otra fuente registró lo mismo hace un minuto: repetido.
+        assertTrue(MovementParser.isCrossSourceDuplicate("sms", t, listOf("com.banco" to t - 60_000)))
+        // Misma fuente: son dos pagos reales iguales.
+        assertFalse(MovementParser.isCrossSourceDuplicate("com.yape", t, listOf("com.yape" to t - 60_000)))
+        // Otra fuente pero fuera de la ventana.
+        assertFalse(MovementParser.isCrossSourceDuplicate("sms", t, listOf("com.banco" to t - 10 * 60_000)))
+    }
+}

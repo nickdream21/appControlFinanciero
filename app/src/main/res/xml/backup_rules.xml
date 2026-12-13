@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 y anteriores. Solo viaja la copia cifrada con la contraseña del usuario. -->
+<full-backup-content>
+    <include domain="file" path="respaldo/" />
+</full-backup-content>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Solo viaja la copia cifrada con la contraseña del usuario; la base de datos y su clave, nunca. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="respaldo/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="respaldo/" />
+    </device-transfer>
+</data-extraction-rules>

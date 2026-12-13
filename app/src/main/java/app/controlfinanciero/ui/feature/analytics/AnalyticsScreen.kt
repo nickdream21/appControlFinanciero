@@ -1,0 +1,353 @@
+package app.controlfinanciero.ui.feature.analytics
+
+import app.controlfinanciero.ui.designsystem.Footnote
+import app.controlfinanciero.domain.Recurring
+import app.controlfinanciero.domain.RecurringCharge
+import java.time.LocalDate
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Flight
+import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import app.controlfinanciero.core.Dates
+import app.controlfinanciero.core.Money
+import app.controlfinanciero.data.FinanceRepository
+import app.controlfinanciero.data.db.TxType
+import app.controlfinanciero.domain.CategorySpend
+import app.controlfinanciero.domain.CategoryTree
+import app.controlfinanciero.domain.Ledger
+import app.controlfinanciero.ui.designsystem.GroupCard
+import app.controlfinanciero.ui.designsystem.IconBadge
+import app.controlfinanciero.ui.designsystem.ListRow
+import app.controlfinanciero.ui.designsystem.MonthSwitcher
+import app.controlfinanciero.ui.designsystem.ScreenScaffold
+import app.controlfinanciero.ui.designsystem.SectionHeader
+import app.controlfinanciero.ui.designsystem.Segmented
+import app.controlfinanciero.ui.designsystem.Spacing
+import app.controlfinanciero.ui.designsystem.Type
+import app.controlfinanciero.ui.designsystem.Ui
+import app.controlfinanciero.ui.designsystem.gutter
+import app.controlfinanciero.ui.feature.home.CategoryBar
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import java.time.YearMonth
+import javax.inject.Inject
+
+data class MonthTotals(val month: YearMonth, val incomeCents: Long, val expenseCents: Long)
+
+data class AnalyticsState(
+    val loading: Boolean = true,
+    val month: YearMonth = YearMonth.now(),
+    val showIncome: Boolean = false,
+    val totalCents: Long = 0,
+    val previousCents: Long = 0,
+    val incomeCents: Long = 0,
+    val expenseCents: Long = 0,
+    val breakdown: List<CategorySpend> = emptyList(),
+    val trend: List<MonthTotals> = emptyList(),
+    val recurring: List<RecurringCharge> = emptyList(),
+) {
+    val canGoForward: Boolean get() = month < YearMonth.now()
+}
+
+@HiltViewModel
+class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : ViewModel() {
+    private val month = MutableStateFlow(YearMonth.now())
+    private val showIncome = MutableStateFlow(false)
+
+    val state: StateFlow<AnalyticsState> = combine(
+        repository.transactions,
+        repository.categories,
+        month,
+        showIncome,
+    ) { txs, categories, month, showIncome ->
+        val kind = if (showIncome) TxType.INCOME else TxType.EXPENSE
+        val parents = CategoryTree.parents(categories)
+        val summary = Ledger.monthSummary(txs, month, kind, parents = parents)
+        val previous = Ledger.monthSummary(txs, month.minusMonths(1), kind, parents = parents)
+        // La ventana de seis meses termina en el mes actual o, si se navega atrás, en el elegido.
+        val current = YearMonth.now()
+        val windowEnd = if (month.plusMonths(5) < current) month.plusMonths(5) else current
+        val trend = (5 downTo 0).map { back ->
+            val m = windowEnd.minusMonths(back.toLong())
+            val s = if (m == month) summary else Ledger.monthSummary(txs, m)
+            MonthTotals(m, s.incomeCents, s.expenseCents)
+        }
+        AnalyticsState(
+            loading = false,
+            month = month,
+            showIncome = showIncome,
+            totalCents = if (showIncome) summary.incomeCents else summary.expenseCents,
+            previousCents = if (showIncome) previous.incomeCents else previous.expenseCents,
+            incomeCents = summary.incomeCents,
+            expenseCents = summary.expenseCents,
+            breakdown = Ledger.categoryBreakdown(summary, categories),
+            trend = trend,
+            recurring = Recurring.detect(txs, LocalDate.now()),
+        )
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalyticsState())
+
+    fun previousMonth() { month.value = month.value.minusMonths(1) }
+    fun nextMonth() { if (month.value < YearMonth.now()) month.value = month.value.plusMonths(1) }
+    fun selectMonth(value: YearMonth) { if (value <= YearMonth.now()) month.value = value }
+    fun setShowIncome(value: Boolean) { showIncome.value = value }
+}
+
+@Composable
+fun AnalyticsScreen(onOpenPlaces: () -> Unit, onOpenTrips: () -> Unit, viewModel: AnalyticsViewModel = hiltViewModel()) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val colors = Ui.colors
+
+    ScreenScaffold(title = "Análisis") {
+        item(key = "month") {
+            MonthSwitcher(state.month, state.canGoForward, viewModel::previousMonth, viewModel::nextMonth, Modifier.gutter())
+        }
+        item(key = "kind") {
+            Segmented(
+                options = listOf("Gastos", "Ingresos"),
+                selected = if (state.showIncome) 1 else 0,
+                modifier = Modifier.gutter().padding(top = Spacing.sm),
+                onSelect = { viewModel.setShowIncome(it == 1) },
+            )
+        }
+
+        item(key = "total") {
+            GroupCard(Modifier.gutter().padding(top = Spacing.md)) {
+                Column(Modifier.padding(Spacing.xl)) {
+                    Text(
+                        text = if (state.showIncome) "Ingresaste" else "Gastaste",
+                        style = Type.subhead,
+                        color = colors.secondaryLabel,
+                    )
+                    Text(Money.format(state.totalCents), style = Type.moneyHero, color = colors.label, maxLines = 1)
+                    Text(comparison(state), style = Type.footnote, color = colors.secondaryLabel)
+                    if (!state.showIncome && state.incomeCents > 0) {
+                        val saved = state.incomeCents - state.expenseCents
+                        Text(
+                            text = if (saved >= 0) {
+                                "Te quedó ${Money.format(saved)} de lo que ingresó (${saved * 100 / state.incomeCents}%)."
+                            } else {
+                                "Gastaste ${Money.format(-saved)} más de lo que ingresó."
+                            },
+                            style = Type.footnote,
+                            color = if (saved >= 0) colors.secondaryLabel else colors.negative,
+                            modifier = Modifier.padding(top = Spacing.xs),
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "breakdown-header") { SectionHeader("Por categoría") }
+        item(key = "breakdown") {
+            GroupCard(Modifier.gutter()) {
+                if (state.breakdown.isEmpty()) {
+                    Text(
+                        text = if (state.loading) "Cargando…" else "No hay movimientos confirmados en este mes.",
+                        style = Type.subhead,
+                        color = colors.secondaryLabel,
+                        modifier = Modifier.padding(Spacing.lg),
+                    )
+                } else {
+                    Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.lg)) {
+                        state.breakdown.forEach { CategoryBar(it) }
+                    }
+                }
+            }
+        }
+
+        item(key = "trend-header") { SectionHeader("Últimos 6 meses") }
+        item(key = "trend") {
+            GroupCard(Modifier.gutter()) {
+                TrendChart(state.trend, selected = state.month, onSelect = viewModel::selectMonth)
+            }
+        }
+
+        if (state.recurring.isNotEmpty()) {
+            item(key = "recurring-header") { SectionHeader("Gastos fijos") }
+            item(key = "recurring") {
+                GroupCard(Modifier.gutter()) {
+                    state.recurring.forEachIndexed { index, charge ->
+                        ListRow(
+                            title = charge.merchant,
+                            subtitle = "Próximo cobro cerca del ${Dates.short(charge.nextDate)} · ${charge.times} veces",
+                            trailing = { Text(Money.format(charge.cents), style = Type.money, color = colors.label) },
+                            divider = index < state.recurring.lastIndex,
+                        )
+                    }
+                }
+                Footnote("Suman ${Money.format(state.recurring.sumOf { it.cents })} al mes. Se detectan cuando un mismo cobro se repite cada mes.")
+            }
+        }
+
+        item(key = "where-header") { SectionHeader("Lugares") }
+        item(key = "where") {
+            GroupCard(Modifier.gutter()) {
+                ListRow(
+                    title = "Dónde gastas",
+                    subtitle = "Mapa y ranking por zona",
+                    leading = { IconBadge(Icons.Rounded.Place, colors.accent) },
+                    showChevron = true,
+                    divider = true,
+                    onClick = onOpenPlaces,
+                )
+                ListRow(
+                    title = "Viajes",
+                    subtitle = "Cuánto gastaste en cada viaje",
+                    leading = { IconBadge(Icons.Rounded.Flight, colors.accent) },
+                    showChevron = true,
+                    onClick = onOpenTrips,
+                )
+            }
+        }
+    }
+}
+
+private fun comparison(state: AnalyticsState): String {
+    val previousName = Dates.monthLabel(state.month.minusMonths(1)).substringBefore(' ').lowercase(Dates.locale)
+    if (state.previousCents <= 0) return "Sin datos de $previousName para comparar."
+    val diff = state.totalCents - state.previousCents
+    val percent = kotlin.math.abs(diff) * 100 / state.previousCents
+    return when {
+        diff == 0L -> "Igual que en $previousName."
+        diff > 0 -> "$percent% más que en $previousName (${Money.format(state.previousCents)})."
+        else -> "$percent% menos que en $previousName (${Money.format(state.previousCents)})."
+    }
+}
+
+/**
+ * Barras agrupadas de ingresos y gastos por mes, con un solo eje. Tocar un mes lo selecciona:
+ * muestra sus valores exactos y cambia el mes analizado en el resto de la pantalla.
+ */
+@Composable
+private fun TrendChart(trend: List<MonthTotals>, selected: YearMonth, onSelect: (YearMonth) -> Unit) {
+    val colors = Ui.colors
+    val max = trend.maxOfOrNull { maxOf(it.incomeCents, it.expenseCents) }?.coerceAtLeast(1) ?: 1
+    val focused = trend.firstOrNull { it.month == selected }
+
+    Column(Modifier.padding(Spacing.lg)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.lg), verticalAlignment = Alignment.CenterVertically) {
+            LegendItem("Ingresos", colors.seriesIncome, focused?.incomeCents)
+            LegendItem("Gastos", colors.seriesExpense, focused?.expenseCents)
+        }
+        Text(
+            text = "Escala hasta ${Money.formatRounded(max)}",
+            style = Type.caption,
+            color = colors.tertiaryLabel,
+            modifier = Modifier.padding(top = Spacing.xs),
+        )
+        Spacer(Modifier.height(Spacing.md))
+        Row(Modifier.fillMaxWidth().height(168.dp), horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            trend.forEach { item ->
+                val isSelected = item.month == selected
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) colors.fill else Color.Transparent)
+                        .selectable(
+                            selected = isSelected,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelect(item.month) },
+                        )
+                        .semantics {
+                            contentDescription = "${Dates.monthLabel(item.month)}: ingresos ${Money.format(item.incomeCents)}, " +
+                                "gastos ${Money.format(item.expenseCents)}"
+                        }
+                        .padding(horizontal = 2.dp, vertical = Spacing.xs),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Bar(item.incomeCents.toFloat() / max, colors.seriesIncome)
+                        Bar(item.expenseCents.toFloat() / max, colors.seriesExpense)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.separator))
+                    Text(
+                        text = Dates.monthShort(item.month),
+                        style = Type.caption,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) colors.label else colors.secondaryLabel,
+                        modifier = Modifier.padding(top = Spacing.xs),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Bar(fraction: Float, color: Color) {
+    val animated by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+        label = "bar",
+    )
+    Box(
+        Modifier
+            .width(12.dp)
+            // Un valor distinto de cero siempre deja una barra visible.
+            .fillMaxHeight(if (fraction > 0f) animated.coerceAtLeast(0.015f) else 0f)
+            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+            .background(color),
+    )
+}
+
+@Composable
+private fun LegendItem(label: String, color: Color, cents: Long?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = Type.footnote, color = Ui.colors.secondaryLabel)
+        if (cents != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(Money.formatRounded(cents), style = Type.moneySmall, color = Ui.colors.label)
+        }
+    }
+}

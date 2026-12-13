@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tres barras ascendentes dentro de la zona segura del ícono adaptable (108dp, zona segura 66dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,58h8a2,2 0,0 1,2 2v12a2,2 0,0 1,-2 2h-8a2,2 0,0 1,-2 -2v-12a2,2 0,0 1,2 -2z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50,46h8a2,2 0,0 1,2 2v24a2,2 0,0 1,-2 2h-8a2,2 0,0 1,-2 -2v-24a2,2 0,0 1,2 -2z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M64,34h8a2,2 0,0 1,2 2v36a2,2 0,0 1,-2 2h-8a2,2 0,0 1,-2 -2v-36a2,2 0,0 1,2 -2z" />
+</vector>

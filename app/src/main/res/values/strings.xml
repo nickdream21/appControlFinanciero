@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Control Financiero</string>
+    <string name="capture_service_label">Captura de pagos e ingresos</string>
+    <string name="channel_reminders">Recordatorios</string>
+    <string name="channel_capture">Movimientos detectados</string>
+    <string name="share_label">Registrar gasto</string>
+</resources>
