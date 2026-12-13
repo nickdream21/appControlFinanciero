@@ -50,6 +50,13 @@ object Ledger {
     }
 
     /** Saldo de cada cuenta hasta [until] inclusive. En tarjetas de crédito el saldo negativo es deuda. */
+    /**
+     * Saldo de partida que hace que la cuenta muestre hoy [realCents], dado que con el saldo de
+     * partida [initialCents] muestra [shownCents]. Así se cuadra con el banco sin inventar un
+     * ingreso ni un gasto.
+     */
+    fun initialToMatch(initialCents: Long, shownCents: Long, realCents: Long): Long = initialCents + (realCents - shownCents)
+
     fun balances(accounts: List<AccountEntity>, txs: List<TransactionEntity>, until: Long): Map<Long, Long> {
         val result = accounts.associate { it.id to it.initialBalanceCents }.toMutableMap()
         for (tx in txs) {

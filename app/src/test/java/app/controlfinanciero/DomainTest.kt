@@ -181,4 +181,13 @@ class BackupCryptoTest {
         assertThrows(BackupException::class.java) { BackupCrypto.decrypt(blob, "otra".toCharArray()) }
         assertThrows(BackupException::class.java) { BackupCrypto.decrypt("no soy un backup".toByteArray(), "una".toCharArray()) }
     }
+
+    @Test
+    fun `cuadrar saldo ajusta el saldo de partida sin tocar los movimientos`() {
+        // La app muestra 39.59 con saldo de partida 500.00 y el banco dice 21.60.
+        val initial = app.controlfinanciero.domain.Ledger.initialToMatch(50_000, 3_959, 2_160)
+        assertEquals(48_201L, initial)
+        // Una tarjeta: muestra deuda de 1,918.09 (negativo) y la real es 1,818.09.
+        assertEquals(10_000L, app.controlfinanciero.domain.Ledger.initialToMatch(0, -191_809, -181_809))
+    }
 }

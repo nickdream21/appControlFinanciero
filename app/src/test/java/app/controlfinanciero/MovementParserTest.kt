@@ -145,4 +145,14 @@ class MovementParserTest {
         // Entre dos candidatos gana el más cercano.
         assertEquals(8L, MovementParser.alreadyEntered(at(12, 21), listOf(charge(7, 11, 12), charge(8, 12, 20)), zone)?.id)
     }
+
+    @Test
+    fun `pago a la propia tarjeta no es un gasto`() {
+        val text = MovementParser.notificationText("Pagaste S/ 48,41 a tu CMR 400000******0000 ", " En App el 13/12 09:52 hrs.")
+        assertEquals(4_841L, MovementParser.cardPaymentAmount(text))
+        assertEquals(5_000L, MovementParser.cardPaymentAmount("Abonaste S/ 50.00 a tu Tarjeta de Crédito"))
+        // Pagar en un comercio o a una persona sigue siendo un gasto normal.
+        assertEquals(null, MovementParser.cardPaymentAmount("Pagaste S/ 48.41 en BODEGA LA ESQUINA con tu CMR"))
+        assertEquals(null, MovementParser.cardPaymentAmount("Pagaste S/ 20.00 a Luis Alban"))
+    }
 }

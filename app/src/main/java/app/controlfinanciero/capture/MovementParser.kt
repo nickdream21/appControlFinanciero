@@ -15,6 +15,8 @@ data class ParsedMovement(
     val party: String?,
     val creditCard: Boolean,
     val ruleName: String,
+    /** Abono a la propia tarjeta de crédito: baja la deuda, no es un gasto. */
+    val cardPayment: Boolean = false,
 )
 
 /** Lectura de avisos de pago. Lógica pura, sin dependencias de Android, para poder probarla. */
@@ -32,6 +34,18 @@ object MovementParser {
         Pattern.compile("\\bde\\s+(\\p{Lu}[\\p{L} .'-]{2,40})"),
     )
     private val creditCardHints = listOf("tarjeta de credito", "tarjeta credito", "t. credito", "tc ", "tdc", "cmr")
+
+    /** "Pagaste S/ 48,41 a tu CMR …", "Abonaste S/ 50.00 a tu tarjeta de crédito". */
+    private val cardPaymentPattern: Pattern = Pattern.compile(
+        "\\b(?:pagaste|abonaste|pago|abono)(?:\\s+de)?\\s+(?:S/\\.?|PEN)\\s*(\\d[\\d.,]*)\\s+a\\s+tu\\s+(?:cmr|tarjeta)",
+        Pattern.CASE_INSENSITIVE,
+    )
+
+    /** Monto de un aviso de pago a la propia tarjeta, o null si el texto no es eso. */
+    fun cardPaymentAmount(text: String): Long? {
+        val matcher = cardPaymentPattern.matcher(text)
+        return if (matcher.find()) Money.parse(matcher.group(1).orEmpty())?.takeIf { it > 0 } else null
+    }
 
     fun containsAmount(text: String): Boolean = amountPattern.matcher(text).find()
 
@@ -58,6 +72,10 @@ object MovementParser {
      * atadas a una app concreta. Devuelve null si ninguna regla reconoce el texto.
      */
     fun parse(text: String, rules: List<ParserRuleEntity>, sourceKey: String? = null): ParsedMovement? {
+        // El pago a la propia tarjeta va antes que las reglas: si no, "pagaste" lo volvía un gasto.
+        cardPaymentAmount(text)?.let { amount ->
+            return ParsedMovement(amount, TxType.TRANSFER, party = null, creditCard = true, ruleName = "Pago de tarjeta", cardPayment = true)
+        }
         val normalized = text.normalizedKey()
         for (rule in rules) {
             if (!rule.enabled) continue

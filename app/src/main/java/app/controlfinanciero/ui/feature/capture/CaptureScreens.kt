@@ -123,7 +123,13 @@ class CaptureViewModel @Inject constructor(
     fun loadInstalledApps() = viewModelScope.launch { _installedApps.value = capture.installedApps() }
 
     fun addApp(app: InstalledApp) = viewModelScope.launch { capture.saveSource(capture.newAppSource(app)) }
-    fun saveSource(source: CaptureSourceEntity) = viewModelScope.launch { capture.saveSource(source) }
+    fun saveSource(source: CaptureSourceEntity, moveExisting: Boolean = false) = viewModelScope.launch {
+        capture.saveSource(source)
+        val accountId = source.accountId
+        if (moveExisting && accountId != null) capture.moveToLinkedAccount(source, accountId)
+    }
+
+    suspend fun countElsewhere(source: CaptureSourceEntity, accountId: Long): Int = capture.countElsewhere(source, accountId)
     fun removeSource(key: String) = viewModelScope.launch { capture.removeSource(key) }
 
     fun setSmsEnabled(enabled: Boolean) = viewModelScope.launch {
@@ -339,10 +345,26 @@ fun CaptureScreen(
                 label = { id -> state.accounts.firstOrNull { it.id == id }?.name ?: "Cuenta por defecto" },
                 onSelect = { accountId = it },
             )
+            // Lo que esta app ya capturó y quedó en otra cuenta se puede pasar a la elegida.
+            var elsewhere by remember { mutableStateOf(0) }
+            var move by remember { mutableStateOf(true) }
+            LaunchedEffect(accountId) {
+                elsewhere = accountId?.let { viewModel.countElsewhere(source, it) } ?: 0
+            }
+            if (elsewhere > 0) {
+                GroupCard(Modifier.padding(top = Spacing.md)) {
+                    ToggleRow(
+                        title = if (elsewhere == 1) "Mover también 1 movimiento anterior" else "Mover también $elsewhere movimientos anteriores",
+                        checked = move,
+                        onCheckedChange = { move = it },
+                    )
+                }
+                Footnote("Son los que ya llegaron por ${source.label} y están en otra cuenta. Los saldos se recalculan.")
+            }
             Footnote(source.key, Modifier.padding(top = Spacing.sm))
             Spacer(Modifier.height(Spacing.xl))
             PrimaryButton("Guardar") {
-                viewModel.saveSource(source.copy(enabled = enabled, accountId = accountId))
+                viewModel.saveSource(source.copy(enabled = enabled, accountId = accountId), moveExisting = move && elsewhere > 0)
                 close()
             }
             TextAction("Dejar de leer esta app", color = colors.negative) {

@@ -148,6 +148,7 @@ class CaptureProcessor @Inject constructor(
      */
     private suspend fun materialize(raw: RawNotificationEntity, parsed: ParsedMovement, where: GeoPoint?): String? {
         val window = MovementParser.CROSS_SOURCE_WINDOW
+        if (parsed.cardPayment) return materializeCardPayment(raw, parsed)
         if (parsed.type != TxType.TRANSFER && OwnName.matches(parsed.party, settings.settings.first().ownerName)) {
             return materializeOwnTransfer(raw, parsed)
         }
@@ -254,6 +255,44 @@ class CaptureProcessor @Inject constructor(
         )
         dao.updateRaw(raw.id, RawStatus.PARSED, txId)
         return "Entre tus cuentas"
+    }
+
+    /**
+     * Abono a la tarjeta de crédito: sale de la cuenta enlazada a la app que avisa (o de la cuenta
+     * bancaria) y baja la deuda de la tarjeta. Si ya se registró con "Registrar pago", no se repite.
+     */
+    private suspend fun materializeCardPayment(raw: RawNotificationEntity, parsed: ParsedMovement): String? {
+        val accounts = accountDao.getAll().filter { !it.archived }
+        val card = accounts.firstOrNull { it.type == AccountType.CREDIT_CARD }
+        val from = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id && it.type != AccountType.CREDIT_CARD } }
+            ?: accounts.firstOrNull { it.type == AccountType.BANK }?.id
+            ?: accounts.firstOrNull { it.type != AccountType.CREDIT_CARD }?.id
+        if (card == null || from == null) {
+            dao.updateRaw(raw.id, RawStatus.IGNORED, null)
+            return null
+        }
+        val day = 24 * 3_600_000L
+        val existing = txDao.findCardPayments(card.id, parsed.amountCents, raw.postedAt - day, raw.postedAt + day).firstOrNull()
+        if (existing != null) {
+            dao.updateRaw(raw.id, RawStatus.DUPLICATE, existing.id)
+            return null
+        }
+        val txId = txDao.insert(
+            TransactionEntity(
+                amountCents = parsed.amountCents,
+                type = TxType.TRANSFER,
+                occurredAt = raw.postedAt,
+                accountId = from,
+                toAccountId = card.id,
+                merchant = "Pago de ${card.name}",
+                source = if (raw.kind == SourceKind.SMS) TxSource.SMS else TxSource.NOTIFICATION,
+                status = TxStatus.PENDING,
+                sourceKey = raw.sourceKey,
+                rawNotificationId = raw.id,
+            ),
+        )
+        dao.updateRaw(raw.id, RawStatus.PARSED, txId)
+        return "Pago de ${card.name}"
     }
 
     /** Los bancos escriben desde códigos cortos o remitentes con letras, no desde celulares. */

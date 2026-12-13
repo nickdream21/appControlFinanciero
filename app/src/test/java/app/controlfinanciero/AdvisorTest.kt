@@ -105,6 +105,11 @@ class AdvisorTest {
     fun `gastar mas de lo que entra`() {
         val txs = listOf(tx(today.minusDays(5), 100_000, TxType.INCOME), tx(today.minusDays(2), 120_000, category = 10))
         assertNotNull(advise(txs = txs, budgets = listOf(BudgetEntity(10, 900_000))).titled("gastas más de lo que entra"))
+        // Con casi ningún ingreso registrado no se alarma: se pide registrarlos.
+        val unregistered = listOf(tx(today.minusDays(5), 10_000, TxType.INCOME), tx(today.minusDays(2), 165_000, category = 10))
+        val list = advise(txs = unregistered, budgets = listOf(BudgetEntity(10, 900_000)))
+        assertNull(list.titled("gastas más de lo que entra"))
+        assertNotNull(list.titled("Registra tus ingresos"))
     }
 
     @Test

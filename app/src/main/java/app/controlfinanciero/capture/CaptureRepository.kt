@@ -28,12 +28,21 @@ class CaptureRepository @Inject constructor(
     private val processor: CaptureProcessor,
 ) {
     private val dao = db.captureDao()
+    private val txDao = db.transactionDao()
 
     val sources: Flow<List<CaptureSourceEntity>> = dao.observeSources()
     val rules: Flow<List<ParserRuleEntity>> = dao.observeRules()
     val unrecognized: Flow<List<RawNotificationEntity>> = dao.observeRaw(RawStatus.UNRECOGNIZED)
 
     suspend fun saveSource(source: CaptureSourceEntity) = dao.upsertSource(source)
+
+    /** Cuántos movimientos ya capturados de esa app están en una cuenta distinta de [accountId]. */
+    suspend fun countElsewhere(source: CaptureSourceEntity, accountId: Long): Int =
+        txDao.countFromSourceElsewhere(source.key, source.label, accountId)
+
+    /** Pasa a la cuenta enlazada lo que esa app ya había capturado. */
+    suspend fun moveToLinkedAccount(source: CaptureSourceEntity, accountId: Long): Int =
+        txDao.moveFromSource(source.key, source.label, accountId)
     suspend fun removeSource(key: String) = dao.deleteSource(key)
 
     suspend fun saveRule(rule: ParserRuleEntity) {

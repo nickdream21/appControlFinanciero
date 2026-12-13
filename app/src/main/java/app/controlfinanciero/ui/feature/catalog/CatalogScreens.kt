@@ -179,6 +179,7 @@ fun AccountsScreen(onBack: () -> Unit, createCard: Boolean = false, viewModel: C
     editing?.let { account ->
         AccountSheet(
             initial = account,
+            shownBalance = state.accounts.firstOrNull { it.first.id == account.id }?.second ?: account.initialBalanceCents,
             onDismiss = { editing = null },
             onSave = viewModel::saveAccount,
             onRemove = viewModel::removeAccount,
@@ -189,6 +190,8 @@ fun AccountsScreen(onBack: () -> Unit, createCard: Boolean = false, viewModel: C
 @Composable
 private fun AccountSheet(
     initial: AccountEntity,
+    /** Saldo que la app muestra hoy para esta cuenta (negativo en tarjetas: la deuda). */
+    shownBalance: Long,
     onDismiss: () -> Unit,
     onSave: (AccountEntity) -> Unit,
     onRemove: (AccountEntity) -> Unit,
@@ -198,10 +201,12 @@ private fun AccountSheet(
     var type by remember { mutableStateOf(initial.type) }
     var color by remember { mutableStateOf(initial.color) }
     val isCard = type == AccountType.CREDIT_CARD
-    // En tarjetas el saldo inicial se guarda en negativo; aquí se muestra como deuda en positivo.
+    // Se edita el saldo de hoy, no el de partida: lo que el usuario ve en su banco. En tarjetas
+    // se guarda en negativo; aquí se muestra como deuda en positivo.
+    val shown = if (isNew) initial.initialBalanceCents else shownBalance
     var balance by remember {
-        val cents = if (initial.type == AccountType.CREDIT_CARD) -initial.initialBalanceCents else initial.initialBalanceCents
-        mutableStateOf(if (cents == 0L) "" else plainAmount(cents))
+        val cents = if (initial.type == AccountType.CREDIT_CARD) -shown else shown
+        mutableStateOf(if (cents == 0L) "" else (if (cents < 0) "-" else "") + plainAmount(kotlin.math.abs(cents)))
     }
     var limit by remember { mutableStateOf(initial.creditLimitCents?.let(::plainAmount).orEmpty()) }
     var closingDay by remember { mutableStateOf(initial.closingDay?.toString().orEmpty()) }
@@ -209,7 +214,8 @@ private fun AccountSheet(
 
     val closing = closingDay.toIntOrNull()?.takeIf { it in 1..31 }
     val due = dueDay.toIntOrNull()?.takeIf { it in 1..31 }
-    val balanceCents = if (balance.isBlank()) 0L else Money.parse(balance)
+    val negative = balance.trim().startsWith("-")
+    val balanceCents = if (balance.isBlank()) 0L else Money.parse(balance.trim().removePrefix("-"))?.let { if (negative) -it else it }
     val valid = name.isNotBlank() && balanceCents != null && (!isCard || (closing != null && due != null))
 
     AppSheet(onDismiss = onDismiss, title = if (isNew) "Nueva cuenta" else "Editar cuenta") { close ->
@@ -222,10 +228,21 @@ private fun AccountSheet(
         AppTextField(
             value = balance,
             onValueChange = { balance = it },
-            label = if (isCard) "Deuda actual" else "Saldo inicial",
+            label = when {
+                isCard -> "Deuda de hoy"
+                isNew -> "Saldo de hoy"
+                else -> "Saldo real de hoy"
+            },
             keyboardType = KeyboardType.Decimal,
             prefix = "S/ ",
         )
+        if (!isNew) {
+            Footnote(
+                if (isCard) "Si no coincide con lo que dice tu banco, escribe la deuda real y se cuadra."
+                else "Si no coincide con lo que dice tu banco o billetera, escribe el saldo real y se cuadra. No crea ingresos ni gastos.",
+                Modifier.padding(bottom = Spacing.xs),
+            )
+        }
         if (isCard) {
             Spacer(Modifier.height(Spacing.sm))
             AppTextField(limit, { limit = it }, "Línea de crédito (opcional)", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
@@ -246,7 +263,7 @@ private fun AccountSheet(
                     name = name.trim(),
                     type = type,
                     color = color,
-                    initialBalanceCents = if (isCard) -cents else cents,
+                    initialBalanceCents = Ledger.initialToMatch(initial.initialBalanceCents, shown, if (isCard) -cents else cents),
                     creditLimitCents = if (isCard) Money.parse(limit) else null,
                     closingDay = if (isCard) closing else null,
                     dueDay = if (isCard) due else null,

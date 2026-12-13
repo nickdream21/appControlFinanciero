@@ -216,7 +216,22 @@ object Advisor {
     }
 
     private fun MutableList<Advice>.balance(input: AdviceInput, summary: MonthSummary, month: YearMonth) {
-        if (summary.incomeCents <= 0) return
+        // Con ingresos ausentes o mínimos frente a lo gastado, lo más probable es que falte
+        // registrarlos: alarmar con "gastas más de lo que entra" sería engañoso.
+        if (summary.incomeCents * 2 < summary.expenseCents) {
+            if (summary.expenseCents >= SOLES_50) {
+                add(
+                    Advice(
+                        AdviceKind.DO, 33,
+                        "Registra tus ingresos de este mes",
+                        "Hay ${Money.format(summary.expenseCents)} en gastos y ${Money.format(summary.incomeCents)} en ingresos. " +
+                            "Sin tu sueldo y lo que recibes, la app no puede decirte si te alcanza.",
+                        AdviceTarget.TRANSACTIONS,
+                    ),
+                )
+            }
+            return
+        }
         val left = summary.incomeCents - summary.expenseCents
         if (left < 0) {
             add(

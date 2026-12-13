@@ -98,6 +98,31 @@ interface TransactionDao {
     )
     suspend fun findCaptured(type: TxType, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
 
+    /**
+     * Movimientos que llegaron por una app (o que se marcaron con su nombre) y están en otra
+     * cuenta. No cuenta transferencias ni lo cargado a tarjetas de crédito.
+     */
+    @Query(
+        "SELECT COUNT(*) FROM transactions WHERE (sourceKey = :sourceKey OR (sourceKey IS NULL AND channel = :label)) " +
+            "AND type != 'TRANSFER' AND accountId != :accountId " +
+            "AND accountId NOT IN (SELECT id FROM accounts WHERE type = 'CREDIT_CARD')",
+    )
+    suspend fun countFromSourceElsewhere(sourceKey: String, label: String, accountId: Long): Int
+
+    @Query(
+        "UPDATE transactions SET accountId = :accountId WHERE (sourceKey = :sourceKey OR (sourceKey IS NULL AND channel = :label)) " +
+            "AND type != 'TRANSFER' AND accountId != :accountId " +
+            "AND accountId NOT IN (SELECT id FROM accounts WHERE type = 'CREDIT_CARD')",
+    )
+    suspend fun moveFromSource(sourceKey: String, label: String, accountId: Long): Int
+
+    /** Abonos ya registrados a una tarjeta por ese monto, capturados o a mano. */
+    @Query(
+        "SELECT * FROM transactions WHERE type = 'TRANSFER' AND toAccountId = :cardId AND amountCents = :amountCents " +
+            "AND occurredAt BETWEEN :from AND :to",
+    )
+    suspend fun findCardPayments(cardId: Long, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
+
     /** Cargos de una cuenta por ese mismo monto, registrados a mano o importados del banco. */
     @Query(
         "SELECT * FROM transactions WHERE accountId = :accountId AND type = 'EXPENSE' AND amountCents = :amountCents " +
