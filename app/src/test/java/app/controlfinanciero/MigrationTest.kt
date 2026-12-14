@@ -92,6 +92,17 @@ class MigrationTest {
     }
 
     @Test
+    fun `los pagos fijos existentes no pasan a ser ingresos en la version 5`() {
+        open().use { db ->
+            db.createFrom(4)
+            db.run("INSERT INTO bills (name, amountCents, dueDay, sharedAmong) VALUES ('TeleStream', 8500, 14, 3)")
+            db.migrate(4, 5)
+            assertEquals("TeleStream|3|0", db.single("SELECT name||'|'||sharedAmong||'|'||income FROM bills"))
+            assertEquals(null, db.single("SELECT accountId FROM bills"))
+        }
+    }
+
+    @Test
     fun `los movimientos se conservan desde la version 1 y reciben su medio`() {
         open().use { db ->
             db.createFrom(1)

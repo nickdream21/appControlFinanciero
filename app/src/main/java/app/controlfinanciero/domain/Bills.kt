@@ -20,7 +20,7 @@ object CategoryTree {
     }
 }
 
-/** Estado de un pago fijo en el mes en curso. */
+/** Estado de un pago fijo (o ingreso fijo) en el mes en curso; [paid] en un ingreso es "ya llegó". */
 data class BillStatus(val bill: BillEntity, val due: LocalDate, val paid: Boolean, val daysLeft: Long)
 
 /** Pagos fijos de cada mes (internet, celular, una cuota a un familiar). Lógica pura. */
@@ -48,7 +48,7 @@ object Bills {
         val month = YearMonth.from(today)
         val from = Dates.startOfDay(month.atDay(1), zone)
         val to = Dates.startOfDay(month.plusMonths(1).atDay(1), zone)
-        val monthTxs = txs.filter { it.type == TxType.EXPENSE && it.occurredAt >= from && it.occurredAt < to }
+        val monthTxs = txs.filter { it.type != TxType.TRANSFER && it.occurredAt >= from && it.occurredAt < to }
         return bills.map { bill ->
             val due = dueDate(bill, month)
             val paid = bill.paidMonth == month.toString() || monthTxs.any { matches(bill, it, parents) }
@@ -56,8 +56,20 @@ object Bills {
         }.sortedWith(compareBy({ it.paid }, { it.due }))
     }
 
+    /**
+     * Día en que se espera el próximo ingreso fijo: el de este mes si aún no llegó ni se pasó su
+     * fecha, o el del mes que viene. Null si no hay ingresos fijos.
+     */
+    fun nextIncome(statuses: List<BillStatus>, today: LocalDate): LocalDate? =
+        statuses.filter { it.bill.income }.minOfOrNull { status ->
+            if (!status.paid && !status.due.isBefore(today)) status.due
+            else dueDate(status.bill, YearMonth.from(today).plusMonths(1))
+        }
+
     /** ¿Este gasto es el pago de [bill]? Por nombre, por subcategoría o por monto exacto. */
     fun matches(bill: BillEntity, tx: TransactionEntity, parents: Map<Long, Long>): Boolean {
+        if (bill.income) return matchesIncome(bill, tx)
+        if (tx.type != TxType.EXPENSE) return false
         val text = words(listOfNotNull(tx.merchant, tx.note).joinToString(" "))
         if (words(bill.name).any { it.length >= 4 && it !in genericWords && it in text }) return true
         val sameCategory = bill.categoryId != null && tx.categoryId == bill.categoryId
@@ -66,6 +78,20 @@ object Bills {
         // Un pago repartido puede estar anotado por el total o solo por la parte propia.
         return bill.amountCents != null && (tx.amountCents == bill.amountCents || tx.amountCents == share(bill)) &&
             (tx.categoryId == null || bill.categoryId == null || sameCategory)
+    }
+
+    /**
+     * ¿Este ingreso es el ingreso fijo [bill]? Por nombre, por categoría (las de ingreso ya son
+     * específicas: "Sueldo") o por un monto parecido en la misma cuenta: el sueldo varía un poco.
+     */
+    private fun matchesIncome(bill: BillEntity, tx: TransactionEntity): Boolean {
+        if (tx.type != TxType.INCOME) return false
+        val text = words(listOfNotNull(tx.merchant, tx.note).joinToString(" "))
+        if (words(bill.name).any { it.length >= 4 && it !in genericWords && it in text }) return true
+        if (bill.categoryId != null && tx.categoryId == bill.categoryId) return true
+        val expected = bill.amountCents ?: return false
+        val sameAccount = bill.accountId == null || bill.accountId == tx.accountId
+        return sameAccount && kotlin.math.abs(tx.amountCents - expected) * 10 <= expected
     }
 
     private fun words(text: String): Set<String> =

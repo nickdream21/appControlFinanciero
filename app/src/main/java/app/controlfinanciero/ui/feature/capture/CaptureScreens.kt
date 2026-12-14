@@ -431,7 +431,7 @@ fun UnrecognizedScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, view
         }
         item(key = "intro") {
             Text(
-                text = "Regístralos a mano o crea una regla para que la próxima vez se lean solos.",
+                text = "Regístralos a mano o enséñale a la app: con una regla, los avisos como ese se leen solos desde ahora.",
                 style = Type.subhead,
                 color = colors.secondaryLabel,
                 modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = Spacing.md),
@@ -457,11 +457,14 @@ fun UnrecognizedScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, view
                     }
                 }
                 Row(Modifier.fillMaxWidth()) {
-                    TextAction("Crear regla", Modifier.weight(1f)) {
+                    TextAction("Enseñarle a la app", Modifier.weight(1f)) {
+                        // La regla llega ya armada con las palabras fijas del aviso; solo se confirma.
+                        val (keywords, direction) = MovementParser.suggestRule(raw.text)
                         ruleDraft = ParserRuleEntity(
                             name = state.sourceLabel(raw.sourceKey),
-                            keywords = "",
-                            direction = TxType.EXPENSE,
+                            keywords = keywords,
+                            direction = direction,
+                            sourceKey = raw.sourceKey,
                             priority = 200,
                         )
                     }

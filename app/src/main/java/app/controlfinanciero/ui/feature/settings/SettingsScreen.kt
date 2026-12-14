@@ -136,6 +136,7 @@ class SettingsViewModel @Inject constructor(
     fun setBiometricLock(enabled: Boolean) = viewModelScope.launch { store.setBiometricLock(enabled) }
     fun setPaymentReminders(enabled: Boolean) = viewModelScope.launch { store.setPaymentReminders(enabled) }
     fun setWeeklySummary(enabled: Boolean) = viewModelScope.launch { store.setWeeklySummary(enabled) }
+    fun setBalanceReminder(enabled: Boolean) = viewModelScope.launch { store.setBalanceReminder(enabled) }
     fun show(message: String) { _message.value = message }
 
     /** Activa la copia diaria: guarda la contraseña protegida por el celular y la carpeta elegida. */
@@ -298,6 +299,14 @@ fun SettingsScreen(
                     leading = { IconBadge(Icons.Rounded.PieChart, colors.accent) },
                     checked = settings.weeklySummary,
                     onCheckedChange = viewModel::setWeeklySummary,
+                    divider = true,
+                )
+                ToggleRow(
+                    title = "Comparar saldos",
+                    subtitle = "Cada sábado te recuerdo revisar que tus cuentas digan lo mismo que tu banco.",
+                    leading = { IconBadge(Icons.Rounded.AccountBalanceWallet, colors.accent) },
+                    checked = settings.balanceReminder,
+                    onCheckedChange = viewModel::setBalanceReminder,
                 )
             }
         }

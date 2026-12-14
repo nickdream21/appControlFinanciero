@@ -194,7 +194,8 @@ data class MerchantRuleEntity(
 
 /**
  * Pago fijo de cada mes: un servicio (internet, celular) o una cuota a alguien. No mueve plata por
- * sí solo: sirve para recordar el vencimiento y saber si el pago del mes ya se registró.
+ * sí solo: sirve para recordar el vencimiento y saber si el pago del mes ya se registró. Con
+ * [income] es al revés: un ingreso que se espera cada mes.
  */
 @Serializable
 @Entity(tableName = "bills")
@@ -210,4 +211,8 @@ data class BillEntity(
     val paidMonth: String? = null,
     /** Entre cuántas personas se reparte (1: solo tú). El monto es el total que se cobra. */
     @ColumnInfo(defaultValue = "1") val sharedAmong: Int = 1,
+    /** Es plata que entra cada mes (el sueldo), no un pago: [dueDay] es el día en que llega. */
+    @ColumnInfo(defaultValue = "0") val income: Boolean = false,
+    /** Cuenta donde entra un ingreso fijo. */
+    val accountId: Long? = null,
 )

@@ -155,4 +155,29 @@ class MovementParserTest {
         assertEquals(null, MovementParser.cardPaymentAmount("Pagaste S/ 48.41 en BODEGA LA ESQUINA con tu CMR"))
         assertEquals(null, MovementParser.cardPaymentAmount("Pagaste S/ 20.00 a Luis Alban"))
     }
+
+    @Test fun `el borrador de regla toma las palabras fijas del aviso y su sentido`() {
+        assertEquals("debito, automatico" to TxType.EXPENSE, MovementParser.suggestRule("Débito automático de TELESTREAM por S/ 85.00"))
+        assertEquals("transferencia, recibida" to TxType.INCOME, MovementParser.suggestRule("Transferencia recibida de JUAN PEREZ por S/ 100.00 en tu cuenta"))
+        assertEquals("mando" to TxType.EXPENSE, MovementParser.suggestRule("Carlos Ruiz mandó S/ 5"))
+        assertEquals("operacion" to TxType.EXPENSE, MovementParser.suggestRule("Operación por S/ 12.00"))
+    }
+
+    @Test fun `el aviso por el total de una compra ya anotada en cuotas no se duplica`() {
+        val zone = java.time.ZoneId.of("America/Lima")
+        val day = java.time.LocalDate.of(2026, 12, 10)
+        val posted = app.controlfinanciero.core.Dates.noon(day, zone)
+        fun plan(created: java.time.LocalDate, first: java.time.LocalDate) = app.controlfinanciero.data.db.InstallmentPlanEntity(
+            id = 1, accountId = 5, description = "Tienda", totalCents = 35_554, installments = 2,
+            firstChargeEpochDay = first.toEpochDay(), createdAt = app.controlfinanciero.core.Dates.noon(created, zone),
+        )
+        // Anotada el mismo día, o al día siguiente del aviso.
+        assertNotNull(MovementParser.planAlreadyEntered(posted, listOf(plan(day, day)), zone))
+        assertNotNull(MovementParser.planAlreadyEntered(posted, listOf(plan(day.plusDays(1), day.plusDays(1))), zone))
+        // Anotada días después pero con la fecha real de la compra.
+        assertNotNull(MovementParser.planAlreadyEntered(posted, listOf(plan(day.plusDays(4), day)), zone))
+        // Otra compra del mismo total hecha la semana pasada no cuenta.
+        assertNull(MovementParser.planAlreadyEntered(posted, listOf(plan(day.minusDays(7), day.minusDays(7))), zone))
+        assertNull(MovementParser.planAlreadyEntered(posted, emptyList(), zone))
+    }
 }

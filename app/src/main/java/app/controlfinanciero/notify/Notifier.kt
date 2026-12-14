@@ -78,6 +78,26 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         )
     }
 
+    fun incomeExpected(billId: Long, name: String, amountCents: Long?) {
+        post(
+            id = ID_BILL_BASE + (billId % 1000).toInt(),
+            channel = CHANNEL_REMINDERS,
+            title = "¿Ya te pagaron $name?",
+            text = (amountCents?.let { "Hoy se esperan ${Money.format(it)}. " } ?: "") + "Si ya entró, regístralo para saber cuánto puedes gastar.",
+            destination = DESTINATION_BILLS,
+        )
+    }
+
+    fun compareBalances() {
+        post(
+            id = ID_COMPARE,
+            channel = CHANNEL_REMINDERS,
+            title = "Compara tus saldos",
+            text = "Mira cuánto dicen tu banco y tu billetera y revisa que la app diga lo mismo. Si falta o sobra algo, te pregunto qué fue.",
+            destination = DESTINATION_ACCOUNTS,
+        )
+    }
+
     fun updateAvailable(versionName: String) {
         post(
             id = ID_UPDATE,
@@ -154,6 +174,8 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         const val DESTINATION_ANALYTICS = "analytics"
         const val DESTINATION_BILLS = "bills"
         const val DESTINATION_UPDATE = "update"
+        const val DESTINATION_ACCOUNTS = "accounts"
+        private const val ID_COMPARE = 1007
         private const val ID_UPDATE = 1006
         private const val ID_BILL_BASE = 5000
         private const val ID_CAPTURE_DOWN = 1003

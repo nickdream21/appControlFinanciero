@@ -88,6 +88,16 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         notifier.weeklySummary("Gastaste ${Money.format(week.sumOf { it.amountCents })} en ${week.size} movimientos. Lo más fuerte: $top.$left$advice")
     }
 
+    /** Una vez por semana, el sábado: recuerda comparar los saldos con el banco y las billeteras. */
+    private fun compareBalances(notifier: Notifier) {
+        val today = LocalDate.now()
+        if (today.dayOfWeek != DayOfWeek.SATURDAY) return
+        val prefs = applicationContext.getSharedPreferences("resumen_semanal", Context.MODE_PRIVATE)
+        if (prefs.getLong("comparar", 0) == today.toEpochDay()) return
+        prefs.edit().putLong("comparar", today.toEpochDay()).apply()
+        notifier.compareBalances()
+    }
+
     override suspend fun doWork(): Result {
         val deps = EntryPointAccessors.fromApplication(applicationContext, Dependencies::class.java)
         val settings = deps.settings().settings.first()
@@ -98,6 +108,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         CaptureHealth.problem(applicationContext)?.let { deps.notifier().captureDown(it) }
         runCatching { deps.budgetAlerts().check() }
         if (settings.weeklySummary) weeklySummary(db, deps.notifier(), settings)
+        if (settings.balanceReminder) compareBalances(deps.notifier())
 
         if (!settings.paymentReminders) return Result.success()
         val txs = db.transactionDao().getAll()
@@ -107,7 +118,9 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         // Pagos fijos del mes (internet, celular, cuotas) que aún no se registran.
         val bills = db.billDao().getAll()
         for (status in Bills.statuses(bills, txs, CategoryTree.parents(db.categoryDao().getAll()), today)) {
-            if (!status.paid && status.daysLeft in REMIND_ON_DAYS) {
+            if (status.bill.income) {
+                if (!status.paid && status.daysLeft == 0L) deps.notifier().incomeExpected(status.bill.id, status.bill.name, status.bill.amountCents)
+            } else if (!status.paid && status.daysLeft in REMIND_ON_DAYS) {
                 deps.notifier().billDue(status.bill.id, status.bill.name, status.bill.amountCents, status.daysLeft)
             }
         }

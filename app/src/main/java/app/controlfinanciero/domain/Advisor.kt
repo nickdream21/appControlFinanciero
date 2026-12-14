@@ -76,6 +76,21 @@ object Advisor {
 
     private fun MutableList<Advice>.bills(input: AdviceInput, parents: Map<Long, Long>) {
         for (status in Bills.statuses(input.bills, input.txs, parents, input.today, input.zone)) {
+            if (status.bill.income) {
+                // Un ingreso que ya debió llegar y no está anotado: sin él, "Libre" sale corto.
+                if (!status.paid && status.daysLeft <= 0) {
+                    add(
+                        Advice(
+                            AdviceKind.DO, 78,
+                            if (status.daysLeft == 0L) "¿Ya te pagaron ${status.bill.name}?" else "¿Ya llegó ${status.bill.name}? Se esperaba el ${status.due.dayOfMonth}",
+                            "Si ya entró, regístralo para que tu disponible y lo que puedes gastar por día salgan bien." +
+                                (status.bill.amountCents?.let { " Sueles recibir ${Money.format(it)}." }.orEmpty()),
+                            AdviceTarget.BILLS,
+                        ),
+                    )
+                }
+                continue
+            }
             if (status.paid || status.daysLeft > 3) continue
             val amount = status.bill.amountCents?.let { total ->
                 if (status.bill.sharedAmong > 1) " Son ${Money.format(total)}; tu parte es ${Money.format(Bills.share(total, status.bill.sharedAmong))}."
@@ -228,8 +243,9 @@ object Advisor {
                         AdviceKind.DO, 33,
                         "Registra tus ingresos de este mes",
                         "Hay ${Money.format(summary.expenseCents)} en gastos y ${Money.format(summary.incomeCents)} en ingresos. " +
-                            "Sin tu sueldo y lo que recibes, la app no puede decirte si te alcanza.",
-                        AdviceTarget.TRANSACTIONS,
+                            "Sin tu sueldo y lo que recibes, la app no puede decirte si te alcanza." +
+                            if (input.bills.none { it.income }) " Agrega tu sueldo como ingreso fijo y te pregunto cada mes si ya llegó." else "",
+                        if (input.bills.none { it.income }) AdviceTarget.BILLS else AdviceTarget.TRANSACTIONS,
                     ),
                 )
             }
@@ -319,7 +335,7 @@ object Advisor {
             }
         }
         val fixed = Recurring.detect(input.txs, input.today, input.zone).sumOf { it.cents } +
-            input.bills.sumOf { Bills.share(it) ?: 0L }
+            input.bills.filter { !it.income }.sumOf { Bills.share(it) ?: 0L }
         val income = averageIncome(input)
         if (fixed > 0 && income > 0 && fixed * 100 >= income * 50) {
             add(
@@ -364,6 +380,7 @@ object Advisor {
     private fun averageIncome(input: AdviceInput): Long {
         val month = YearMonth.from(input.today)
         val incomes = (1L..3L).map { Ledger.monthSummary(input.txs, month.minusMonths(it), TxType.INCOME, input.zone).incomeCents }.filter { it > 0 }
-        return if (incomes.isEmpty()) 0L else incomes.sum() / incomes.size
+        // Sin historial todavía, vale lo que el usuario dijo que recibe cada mes.
+        return if (incomes.isEmpty()) input.bills.filter { it.income }.sumOf { it.amountCents ?: 0L } else incomes.sum() / incomes.size
     }
 }

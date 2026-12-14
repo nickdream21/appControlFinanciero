@@ -130,6 +130,16 @@ interface TransactionDao {
     )
     suspend fun findEntered(accountId: Long, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
 
+    /** Consumos captados de un aviso en esa cuenta por ese monto. */
+    @Query(
+        "SELECT * FROM transactions WHERE accountId = :accountId AND type = 'EXPENSE' AND amountCents = :amountCents " +
+            "AND source IN ('NOTIFICATION', 'SMS') AND occurredAt BETWEEN :from AND :to ORDER BY occurredAt DESC",
+    )
+    suspend fun findCapturedCharges(accountId: Long, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE installmentPlanId = :planId ORDER BY installmentNumber LIMIT 1")
+    suspend fun firstOfPlan(planId: Long): TransactionEntity?
+
     @Query("SELECT * FROM transactions WHERE latitude IS NOT NULL AND longitude IS NOT NULL AND placeId IS NULL")
     suspend fun getWithoutPlace(): List<TransactionEntity>
 
@@ -190,6 +200,10 @@ interface InstallmentPlanDao {
 
     @Query("SELECT * FROM installment_plans")
     suspend fun getAll(): List<InstallmentPlanEntity>
+
+    /** Compras en cuotas de una tarjeta cuyo total es ese monto. */
+    @Query("SELECT * FROM installment_plans WHERE accountId = :accountId AND totalCents = :totalCents")
+    suspend fun findByTotal(accountId: Long, totalCents: Long): List<InstallmentPlanEntity>
 
     @Insert
     suspend fun insert(plan: InstallmentPlanEntity): Long

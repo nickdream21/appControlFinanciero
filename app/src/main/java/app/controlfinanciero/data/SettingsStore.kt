@@ -33,6 +33,8 @@ data class AppSettings(
     val lastBackupAt: Long = 0,
     /** Notificación del domingo con lo gastado en la semana. */
     val weeklySummary: Boolean = true,
+    /** Recordatorio semanal para comparar los saldos con el banco. */
+    val balanceReminder: Boolean = true,
     /** Nombre del usuario como figura en sus bancos, para reconocer movimientos entre sus cuentas. */
     val ownerName: String = "",
 )
@@ -53,6 +55,7 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
             cloudBackup = prefs[CLOUD_BACKUP] ?: false,
             lastBackupAt = prefs[LAST_BACKUP] ?: 0,
             weeklySummary = prefs[WEEKLY] ?: true,
+            balanceReminder = prefs[BALANCE_REMINDER] ?: true,
             ownerName = prefs[OWNER_NAME].orEmpty(),
         )
     }
@@ -76,6 +79,7 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
 
     suspend fun setCloudBackup(enabled: Boolean) = context.dataStore.edit { it[CLOUD_BACKUP] = enabled }
     suspend fun setWeeklySummary(enabled: Boolean) = context.dataStore.edit { it[WEEKLY] = enabled }
+    suspend fun setBalanceReminder(enabled: Boolean) = context.dataStore.edit { it[BALANCE_REMINDER] = enabled }
     suspend fun setOwnerName(name: String) = context.dataStore.edit { it[OWNER_NAME] = name.trim() }
     suspend fun setLastBackup(at: Long) = context.dataStore.edit { it[LAST_BACKUP] = at }
 
@@ -85,6 +89,7 @@ class SettingsStore @Inject constructor(@ApplicationContext private val context:
         val CLOUD_BACKUP = booleanPreferencesKey("cloud_backup")
         val LAST_BACKUP = longPreferencesKey("last_backup_at")
         val WEEKLY = booleanPreferencesKey("weekly_summary")
+        val BALANCE_REMINDER = booleanPreferencesKey("balance_reminder")
         val OWNER_NAME = stringPreferencesKey("owner_name")
         val BIOMETRIC = booleanPreferencesKey("biometric_lock")
         val REMINDERS = booleanPreferencesKey("payment_reminders")

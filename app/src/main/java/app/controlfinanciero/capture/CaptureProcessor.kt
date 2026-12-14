@@ -182,6 +182,16 @@ class CaptureProcessor @Inject constructor(
                 dao.updateRaw(raw.id, RawStatus.DUPLICATE, existing.id)
                 return null
             }
+            // El banco avisa el total de una compra que ya está anotada en cuotas.
+            val plans = db.installmentPlanDao().findByTotal(accountId, parsed.amountCents)
+            MovementParser.planAlreadyEntered(raw.postedAt, plans)?.let { plan ->
+                val first = txDao.firstOfPlan(plan.id)
+                if (where != null && first != null && first.latitude == null) {
+                    txDao.update(first.copy(latitude = where.latitude, longitude = where.longitude))
+                }
+                dao.updateRaw(raw.id, RawStatus.DUPLICATE, first?.id)
+                return null
+            }
         }
 
         val categoryId = parsed.party?.normalizedKey()?.let { dao.getMerchantRule(it) }?.categoryId

@@ -153,6 +153,8 @@ data class EditorState(
     val autoLocation: Boolean = false,
     val locating: Boolean = false,
     val saving: Boolean = false,
+    /** Consumo ya captado por el total de la compra en cuotas que se está por guardar. */
+    val duplicateCharge: TransactionEntity? = null,
     val trips: List<TripEntity> = emptyList(),
     val tripExcluded: Boolean = false,
 ) {
@@ -298,13 +300,28 @@ class EditorViewModel @Inject constructor(
 
     fun setInstallments(count: Int) = _state.update { it.copy(installments = count.coerceIn(1, 48)) }
 
-    fun save(onDone: () -> Unit) {
+    fun dismissDuplicate() = _state.update { it.copy(duplicateCharge = null) }
+
+    /**
+     * [replaceDuplicate] responde a la pregunta por un consumo ya captado con el total de la compra
+     * en cuotas: true lo reemplaza por las cuotas, false guarda las dos, null aún no se preguntó.
+     */
+    fun save(onDone: () -> Unit, replaceDuplicate: Boolean? = null) {
         val s = _state.value
         val accountId = s.accountId ?: return
         if (!s.canSave || s.saving) return
         // Evita guardar dos veces si se toca de nuevo mientras llega la ubicación.
         _state.update { it.copy(saving = true) }
         viewModelScope.launch {
+            val inInstallments = s.editing == null && s.canUseInstallments && s.installments > 1
+            if (inInstallments && replaceDuplicate == null) {
+                val captured = repository.capturedChargeFor(accountId, s.amountCents, s.date)
+                if (captured != null) {
+                    _state.update { it.copy(saving = false, duplicateCharge = captured) }
+                    return@launch
+                }
+            }
+            val replaces = s.duplicateCharge.takeIf { replaceDuplicate == true }
             val merchant = s.merchant.trim().ifEmpty { null }
             val note = s.note.trim().ifEmpty { null }
             val isTransfer = s.type == TxType.TRANSFER
@@ -344,7 +361,7 @@ class EditorViewModel @Inject constructor(
                     val description = merchant
                         ?: s.categories.firstOrNull { it.id == s.categoryId }?.name
                         ?: "Compra en cuotas"
-                    repository.createInstallmentPurchase(accountId, s.categoryId, description, note, s.amountCents, s.installments, s.date, where)
+                    repository.createInstallmentPurchase(accountId, s.categoryId, description, note, s.amountCents, s.installments, s.date, where, replaces)
                     null
                 }
 
@@ -588,6 +605,21 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                 viewModel.save(close)
             },
         )
+        state.duplicateCharge?.let { captured ->
+            AlertDialog(
+                onDismissRequest = viewModel::dismissDuplicate,
+                title = { Text("¿Es esta misma compra?") },
+                text = {
+                    Text(
+                        "Ya hay un consumo de ${Money.format(captured.amountCents)} captado el ${Dates.short(Dates.toDate(captured.occurredAt))}" +
+                            (captured.merchant?.let { " en $it" }.orEmpty()) +
+                            ". Si es la misma compra, las cuotas lo reemplazan para que no quede doble.",
+                    )
+                },
+                confirmButton = { TextButton(onClick = { viewModel.save(close, replaceDuplicate = true) }) { Text("Sí, reemplazarlo") } },
+                dismissButton = { TextButton(onClick = { viewModel.save(close, replaceDuplicate = false) }) { Text("No, son dos compras") } },
+            )
+        }
         if (editing != null) {
             Spacer(Modifier.height(Spacing.xs))
             TextAction(

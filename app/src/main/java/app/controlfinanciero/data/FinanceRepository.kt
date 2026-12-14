@@ -22,6 +22,7 @@ import app.controlfinanciero.data.db.TxSource
 import app.controlfinanciero.data.db.TxStatus
 import app.controlfinanciero.data.db.TxType
 import app.controlfinanciero.domain.Installments
+import app.controlfinanciero.domain.point
 import app.controlfinanciero.notify.BudgetAlerts
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -152,6 +153,25 @@ class FinanceRepository @Inject constructor(
 
     suspend fun deleteTransaction(id: Long) = txDao.delete(id)
 
+    /**
+     * Diferencia con el banco que el usuario no supo explicar: queda como un movimiento visible
+     * ("Ajuste de saldo") en vez de esconderse en el saldo de partida. [diffCents] negativo es
+     * plata que falta.
+     */
+    suspend fun adjustBalance(accountId: Long, diffCents: Long) {
+        if (diffCents == 0L) return
+        saveTransaction(
+            TransactionEntity(
+                amountCents = kotlin.math.abs(diffCents),
+                type = if (diffCents < 0) TxType.EXPENSE else TxType.INCOME,
+                occurredAt = System.currentTimeMillis(),
+                accountId = accountId,
+                merchant = ADJUSTMENT,
+                note = "Diferencia al comparar con el saldo real",
+            ),
+        )
+    }
+
     suspend fun confirmAllPending() {
         txDao.confirmAllPending()
         budgetAlerts.check()
@@ -169,7 +189,11 @@ class FinanceRepository @Inject constructor(
         installments: Int,
         firstCharge: LocalDate,
         location: GeoPoint? = null,
+        /** Consumo captado de un aviso que es esta misma compra: las cuotas lo reemplazan. */
+        replaces: TransactionEntity? = null,
     ): Long = db.withTransaction {
+        @Suppress("NAME_SHADOWING")
+        val location = location ?: replaces?.point
         val planId = planDao.insert(
             InstallmentPlanEntity(
                 accountId = accountId,
@@ -200,6 +224,10 @@ class FinanceRepository @Inject constructor(
             )
         }
         txDao.insertAll(charges)
+        if (replaces != null) {
+            txDao.delete(replaces.id)
+            replaces.rawNotificationId?.let { captureDao.updateRaw(it, RawStatus.DUPLICATE, txDao.firstOfPlan(planId)?.id) }
+        }
         val merchantKey = description.normalizedKey()
         if (categoryId != null && merchantKey.length >= 2) {
             captureDao.upsertMerchantRule(MerchantRuleEntity(merchantKey, categoryId))
@@ -232,6 +260,16 @@ class FinanceRepository @Inject constructor(
         }
     }
 
+    /**
+     * Consumo captado de un aviso en esa tarjeta por el total de una compra que se va a anotar en
+     * cuotas, de ese día o los dos vecinos. Si existe, anotar las cuotas lo duplicaría.
+     */
+    suspend fun capturedChargeFor(accountId: Long, totalCents: Long, date: LocalDate): TransactionEntity? =
+        txDao.findCapturedCharges(
+            accountId, totalCents,
+            Dates.startOfDay(date.minusDays(2)), Dates.startOfDay(date.plusDays(3)),
+        ).firstOrNull()
+
     suspend fun deletePlan(planId: Long) = db.withTransaction {
         txDao.deleteByPlan(planId)
         planDao.delete(planId)
@@ -254,6 +292,10 @@ class FinanceRepository @Inject constructor(
 
     /** Lo oculta en lugar de borrarlo, para que la detección no lo vuelva a crear. */
     suspend fun dismissTrip(trip: TripEntity) = db.tripDao().update(trip.copy(dismissed = true))
+
+    companion object {
+        const val ADJUSTMENT = "Ajuste de saldo"
+    }
 
     // Avisos capturados
 

@@ -52,6 +52,10 @@ import app.controlfinanciero.domain.CardStatus
 import app.controlfinanciero.domain.CategorySpend
 import app.controlfinanciero.domain.CreditCard
 import app.controlfinanciero.domain.Ledger
+import app.controlfinanciero.domain.Freedom
+import app.controlfinanciero.domain.FreedomSummary
+import app.controlfinanciero.ui.designsystem.AppSheet
+import app.controlfinanciero.ui.designsystem.RowDivider
 import app.controlfinanciero.domain.TripSummary
 import app.controlfinanciero.domain.Trips
 import app.controlfinanciero.domain.TxRow
@@ -133,6 +137,8 @@ data class HomeState(
     val activeTrip: TripSummary? = null,
     /** Pagos fijos del mes, pendientes primero. */
     val bills: List<BillStatus> = emptyList(),
+    /** Lo disponible menos lo ya comprometido, con su desglose. */
+    val freedom: FreedomSummary? = null,
     /** Consejos, del más urgente al menos. */
     val advice: List<Advice> = emptyList(),
 )
@@ -168,6 +174,7 @@ class HomeViewModel @Inject constructor(repository: FinanceRepository, private v
             incomeCents = summary.incomeCents,
             expenseCents = summary.expenseCents,
             bills = Bills.statuses(bills, txs, parents, today),
+            freedom = Freedom.compute(accounts, txs, bills, parents, today, now),
             advice = advice,
             activeTrip = Trips.tripOn(today.toEpochDay(), trips)?.let { Trips.summary(it, txs) },
             budgetLimitCents = budgets.sumOf { it.limitCents },
@@ -199,6 +206,7 @@ fun HomeScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
+    var showFreedom by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         val job = viewModel.refreshAdvice()
         onPauseOrDispose { job.cancel() }
@@ -214,21 +222,29 @@ fun HomeScreen(
     ) {
         item(key = "hero") {
             GroupCard(Modifier.gutter()) {
-                Column(Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.lg)) {
-                    Text("Disponible", style = Type.subhead, color = colors.secondaryLabel)
+                Column(
+                    Modifier
+                        .clickable(role = Role.Button, onClickLabel = "Ver el desglose") { showFreedom = true }
+                        .padding(horizontal = Spacing.xl, vertical = Spacing.lg),
+                ) {
+                    val freedom = state.freedom
+                    val free = freedom?.freeCents ?: state.availableCents
+                    Text("Libre para gastar", style = Type.subhead, color = colors.secondaryLabel)
                     Text(
-                        text = Money.format(state.availableCents),
+                        text = Money.format(free),
                         style = Type.moneyHero,
-                        color = if (state.availableCents < 0) colors.negative else colors.label,
+                        color = if (free < 0) colors.negative else colors.label,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text("En efectivo, cuentas y billeteras · ${Dates.monthLabel(state.month)}", style = Type.footnote, color = colors.secondaryLabel)
-                    if (state.iOweCents > 0) {
+                    if (freedom != null) {
+                        Text(freedomHint(freedom), style = Type.footnote, color = if (free < 0) colors.warning else colors.secondaryLabel)
                         Text(
-                            "Debes ${Money.format(state.iOweCents)} a otras personas: tuyo queda ${Money.format(state.availableCents - state.iOweCents)}",
+                            "De ${Money.format(freedom.availableCents)} en tus cuentas" +
+                                (if (freedom.lines.isEmpty()) ", nada comprometido" else ", ${Money.format(freedom.availableCents - free)} ya tienen destino") +
+                                " · toca para ver",
                             style = Type.footnote,
-                            color = colors.warning,
+                            color = colors.secondaryLabel,
                         )
                     }
                     if (state.owedToMeCents > 0) {
@@ -285,7 +301,7 @@ fun HomeScreen(
         }
 
         item(key = "tiles") {
-            val unpaid = state.bills.filter { !it.paid }
+            val unpaid = state.bills.filter { !it.paid && !it.bill.income }
             val over = state.budgetSpentCents > state.budgetLimitCents
             val debt = state.cards.sumOf { it.second.debtCents }
             val due = state.cards.map { it.second }.filter { it.statementDueCents > 0 }.minByOrNull { it.cycle.dueDate }
@@ -294,12 +310,12 @@ fun HomeScreen(
                     SummaryTile(
                         label = "Pagos fijos",
                         value = when {
-                            state.bills.isEmpty() -> "Agregar"
+                            state.bills.none { !it.bill.income } -> "Agregar"
                             unpaid.isEmpty() -> "Al día"
                             else -> "${unpaid.size} por pagar"
                         },
                         detail = when {
-                            state.bills.isEmpty() -> "Internet, celular, cuotas"
+                            state.bills.none { !it.bill.income } -> "Internet, celular, cuotas"
                             unpaid.isEmpty() -> "Todo pagado este mes"
                             else -> "${unpaid.first().bill.name} · ${billStatusText(unpaid.first())}"
                         },
@@ -372,6 +388,58 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    val freedom = state.freedom
+    if (showFreedom && freedom != null) FreedomSheet(freedom) { showFreedom = false }
+}
+
+/** "Puedes gastar S/ 12.00 por día hasta el 30 dic (tu próximo ingreso)". */
+private fun freedomHint(freedom: FreedomSummary): String {
+    val until = if (freedom.untilIsIncome) "hasta el ${Dates.short(freedom.until)}, tu próximo ingreso" else "hasta fin de mes"
+    val days = if (freedom.days == 1L) "1 día" else "${freedom.days} días"
+    return when {
+        freedom.freeCents < 0 -> "Te faltan ${Money.format(-freedom.freeCents)} para cubrir lo comprometido $until"
+        freedom.days == 1L -> "Es lo que puedes gastar hoy ($until)"
+        else -> "Puedes gastar ${Money.format(freedom.perDayCents)} por día · $days $until"
+    }
+}
+
+@Composable
+private fun FreedomSheet(freedom: FreedomSummary, onDismiss: () -> Unit) {
+    val colors = Ui.colors
+    AppSheet(onDismiss = onDismiss, title = "Libre para gastar") { _ ->
+        GroupCard {
+            ListRow(
+                title = "Disponible",
+                subtitle = "Efectivo, cuentas y billeteras",
+                trailing = { Text(Money.format(freedom.availableCents), style = Type.money, color = colors.label) },
+                divider = true,
+            )
+            freedom.lines.forEach { line ->
+                ListRow(
+                    title = line.label,
+                    titleLines = 2,
+                    trailing = { Text("− ${Money.format(line.cents)}", style = Type.money, color = colors.negative) },
+                    divider = true,
+                )
+            }
+            ListRow(
+                title = "Libre",
+                subtitle = freedomHint(freedom),
+                subtitleLines = 3,
+                trailing = {
+                    Text(Money.format(freedom.freeCents), style = Type.money, color = if (freedom.freeCents < 0) colors.negative else colors.positive)
+                },
+            )
+        }
+        Text(
+            text = "Se resta lo que debes a otras personas, los pagos fijos que faltan y lo que toca pagar de la tarjeta antes de " +
+                (if (freedom.untilIsIncome) "tu próximo ingreso." else "fin de mes. Agrega tu sueldo en Pagos fijos para calcularlo hasta el día en que te pagan."),
+            style = Type.footnote,
+            color = colors.secondaryLabel,
+            modifier = Modifier.padding(top = Spacing.md),
+        )
     }
 }
 

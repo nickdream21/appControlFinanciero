@@ -33,5 +33,10 @@ object MigrationSql {
         3 to listOf(
             "ALTER TABLE `bills` ADD COLUMN `sharedAmong` INTEGER NOT NULL DEFAULT 1",
         ),
+        // Versión 5: ingresos fijos (el sueldo) junto a los pagos fijos.
+        4 to listOf(
+            "ALTER TABLE `bills` ADD COLUMN `income` INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE `bills` ADD COLUMN `accountId` INTEGER",
+        ),
     )
 }

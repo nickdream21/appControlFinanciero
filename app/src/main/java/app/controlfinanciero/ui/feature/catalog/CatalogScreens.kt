@@ -45,6 +45,8 @@ import app.controlfinanciero.data.db.AccountEntity
 import app.controlfinanciero.data.db.AccountType
 import app.controlfinanciero.data.db.CategoryEntity
 import app.controlfinanciero.data.db.CategoryKind
+import app.controlfinanciero.data.db.TxType
+import app.controlfinanciero.ui.feature.editor.EditorRequest
 import app.controlfinanciero.domain.CategoryTree
 import app.controlfinanciero.domain.Ledger
 import app.controlfinanciero.ui.designsystem.AppIcons
@@ -110,6 +112,7 @@ class CatalogViewModel @Inject constructor(private val repository: FinanceReposi
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogState())
 
     fun saveAccount(account: AccountEntity) = viewModelScope.launch { repository.saveAccount(account) }
+    fun adjustBalance(accountId: Long, diffCents: Long) = viewModelScope.launch { repository.adjustBalance(accountId, diffCents) }
     fun removeAccount(account: AccountEntity) = viewModelScope.launch { repository.removeAccount(account) }
     fun restoreAccount(account: AccountEntity) = viewModelScope.launch { repository.saveAccount(account.copy(archived = false)) }
     fun saveCategory(category: CategoryEntity) = viewModelScope.launch { repository.saveCategory(category) }
@@ -120,12 +123,19 @@ class CatalogViewModel @Inject constructor(private val repository: FinanceReposi
 // Cuentas
 
 @Composable
-fun AccountsScreen(onBack: () -> Unit, createCard: Boolean = false, viewModel: CatalogViewModel = hiltViewModel()) {
+fun AccountsScreen(
+    onBack: () -> Unit,
+    onEdit: (EditorRequest) -> Unit,
+    createCard: Boolean = false,
+    viewModel: CatalogViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
     var editing by remember {
         mutableStateOf(if (createCard) AccountEntity(name = "", type = AccountType.CREDIT_CARD, color = SwatchPalette[4]) else null)
     }
+    // Cuenta cuyo saldo real no coincide con el de la app, y por cuánto (negativo: falta plata).
+    var reconcile by remember { mutableStateOf<Pair<AccountEntity, Long>?>(null) }
 
     ScreenScaffold(
         title = "Cuentas",
@@ -187,8 +197,80 @@ fun AccountsScreen(onBack: () -> Unit, createCard: Boolean = false, viewModel: C
             shownBalance = state.accounts.firstOrNull { it.first.id == account.id }?.second ?: account.initialBalanceCents,
             onDismiss = { editing = null },
             onSave = viewModel::saveAccount,
+            onReconcile = { saved, diff -> reconcile = saved to diff },
             onRemove = viewModel::removeAccount,
         )
+    }
+    reconcile?.let { (account, diff) ->
+        ReconcileSheet(
+            account = account,
+            diffCents = diff,
+            onDismiss = { reconcile = null },
+            onEdit = onEdit,
+            onUnknown = { viewModel.adjustBalance(account.id, diff) },
+        )
+    }
+}
+
+/**
+ * Cuadre asistido: el saldo real no coincide con el de la app. En vez de ajustarlo en silencio se
+ * pregunta qué fue, para que el movimiento que faltaba quede registrado.
+ */
+@Composable
+private fun ReconcileSheet(
+    account: AccountEntity,
+    diffCents: Long,
+    onDismiss: () -> Unit,
+    onEdit: (EditorRequest) -> Unit,
+    onUnknown: () -> Unit,
+) {
+    val missing = diffCents < 0
+    val amount = kotlin.math.abs(diffCents)
+    AppSheet(
+        onDismiss = onDismiss,
+        title = "${if (missing) "Faltan" else "Sobran"} ${Money.format(amount)} en ${account.name}",
+    ) { close ->
+        Text(
+            text = if (missing) "Tu saldo real es menor que el que llevaba la app. ¿Qué fue?" else "Tu saldo real es mayor que el que llevaba la app. ¿Qué fue?",
+            style = Type.subhead,
+            color = Ui.colors.secondaryLabel,
+            modifier = Modifier.padding(bottom = Spacing.md),
+        )
+        GroupCard {
+            ListRow(
+                title = if (missing) "Un gasto que no anoté" else "Un ingreso que no anoté",
+                subtitle = "Lo registras ahora con su categoría",
+                showChevron = true,
+                divider = true,
+                onClick = {
+                    onEdit(EditorRequest(type = if (missing) TxType.EXPENSE else TxType.INCOME, accountId = account.id, amountCents = amount))
+                    close()
+                },
+            )
+            ListRow(
+                title = if (missing) "Lo pasé a otra cuenta" else "Vino de otra cuenta mía",
+                subtitle = "Una transferencia: no es gasto ni ingreso",
+                showChevron = true,
+                divider = true,
+                onClick = {
+                    onEdit(
+                        if (missing) EditorRequest(type = TxType.TRANSFER, accountId = account.id, amountCents = amount)
+                        else EditorRequest(type = TxType.TRANSFER, toAccountId = account.id, amountCents = amount),
+                    )
+                    close()
+                },
+            )
+            ListRow(
+                title = "No sé",
+                subtitle = "Queda anotado como \"Ajuste de saldo\" en tus movimientos",
+                showChevron = true,
+                onClick = {
+                    onUnknown()
+                    close()
+                },
+            )
+        }
+        Footnote("Si cierras sin elegir, el saldo queda como estaba.")
     }
 }
 
@@ -199,6 +281,8 @@ private fun AccountSheet(
     shownBalance: Long,
     onDismiss: () -> Unit,
     onSave: (AccountEntity) -> Unit,
+    /** El saldo real escrito difiere del que muestra la app: se pregunta qué fue. */
+    onReconcile: (AccountEntity, Long) -> Unit,
     onRemove: (AccountEntity) -> Unit,
 ) {
     val isNew = initial.id == 0L
@@ -246,7 +330,7 @@ private fun AccountSheet(
             Footnote(
                 if (isCard) "Si no coincide con lo que dice tu banco, escribe la deuda real y se cuadra."
                 else if (type == AccountType.PERSON) "Para anotar que te pagó o que le pagaste, registra una transferencia entre esta persona y tu cuenta."
-                else "Si no coincide con lo que dice tu banco o billetera, escribe el saldo real y se cuadra. No crea ingresos ni gastos.",
+                else "Si no coincide con lo que dice tu banco o billetera, escribe el saldo real: te pregunto qué fue la diferencia para dejarla anotada.",
                 Modifier.padding(bottom = Spacing.xs),
             )
         }
@@ -265,17 +349,21 @@ private fun AccountSheet(
         Spacer(Modifier.height(Spacing.xl))
         PrimaryButton("Guardar", enabled = valid) {
             val cents = balanceCents ?: 0L
-            onSave(
-                initial.copy(
-                    name = name.trim(),
-                    type = type,
-                    color = color,
-                    initialBalanceCents = Ledger.initialToMatch(initial.initialBalanceCents, shown, if (isCard) -cents else cents),
-                    creditLimitCents = if (isCard) Money.parse(limit) else null,
-                    closingDay = if (isCard) closing else null,
-                    dueDay = if (isCard) due else null,
-                ),
+            val real = if (isCard) -cents else cents
+            // En una cuenta de plata propia que ya existe, la diferencia no se esconde en el saldo
+            // de partida: se pregunta qué fue. Tarjetas, personas y cuentas nuevas se cuadran directo.
+            val ask = !isNew && type.holdsMoney && real != shown
+            val saved = initial.copy(
+                name = name.trim(),
+                type = type,
+                color = color,
+                initialBalanceCents = if (ask) initial.initialBalanceCents else Ledger.initialToMatch(initial.initialBalanceCents, shown, real),
+                creditLimitCents = if (isCard) Money.parse(limit) else null,
+                closingDay = if (isCard) closing else null,
+                dueDay = if (isCard) due else null,
             )
+            onSave(saved)
+            if (ask) onReconcile(saved, real - shown)
             close()
         }
         if (!isNew) {

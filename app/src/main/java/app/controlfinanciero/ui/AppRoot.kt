@@ -128,6 +128,7 @@ fun AppRoot(destination: String?, onDestinationHandled: () -> Unit) {
             Notifier.DESTINATION_ANALYTICS -> nav.switchTab(AnalyticsRoute)
             Notifier.DESTINATION_UPDATE -> nav.switchTab(HomeRoute)
             Notifier.DESTINATION_BILLS -> nav.navigate(BillsRoute) { launchSingleTop = true }
+            Notifier.DESTINATION_ACCOUNTS -> nav.navigate(AccountsRoute()) { launchSingleTop = true }
         }
         if (destination != null) onDestinationHandled()
     }
@@ -195,7 +196,7 @@ fun AppRoot(destination: String?, onDestinationHandled: () -> Unit) {
                 )
             }
             composable<AccountsRoute> { backStackEntry ->
-                AccountsScreen(onBack = nav::popBackStack, createCard = backStackEntry.toRoute<AccountsRoute>().createCard)
+                AccountsScreen(onBack = nav::popBackStack, onEdit = openEditor, createCard = backStackEntry.toRoute<AccountsRoute>().createCard)
             }
             composable<CategoriesRoute> { CategoriesScreen(onBack = nav::popBackStack) }
             composable<BudgetsRoute> { BudgetsScreen(onBack = nav::popBackStack) }

@@ -5,6 +5,7 @@ import app.controlfinanciero.core.normalizedKey
 import java.time.ZoneId
 import app.controlfinanciero.data.db.TransactionEntity
 import app.controlfinanciero.core.Dates
+import app.controlfinanciero.data.db.InstallmentPlanEntity
 import app.controlfinanciero.data.db.ParserRuleEntity
 import app.controlfinanciero.data.db.TxType
 import java.util.regex.Pattern
@@ -152,6 +153,43 @@ object MovementParser {
         return entered
             .filter { kotlin.math.abs(Dates.toDate(it.occurredAt, zone).toEpochDay() - day) <= 1 }
             .minByOrNull { kotlin.math.abs(it.occurredAt - postedAt) }
+    }
+
+    private val incomeHints = listOf("recib", "abon", "deposit", "te envi", "te transf", "te pag", "ingres", "devol", "reembols")
+
+    /**
+     * Borrador de regla a partir de un aviso que nadie supo leer: las palabras fijas del mensaje
+     * (las que van en minúscula; los nombres y comercios cambian de un aviso a otro) y si parece
+     * plata que entra. El usuario lo revisa antes de guardar.
+     */
+    fun suggestRule(text: String): Pair<String, TxType> {
+        val beforeAmount = amountPattern.matcher(text).let { if (it.find()) text.substring(0, it.start()) else text }
+        fun fixedWords(part: String): List<String> {
+            val all = part.split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+            // La primera palabra va en mayúscula aunque sea fija ("Débito automático…"); si la que
+            // sigue también, es un nombre ("Carlos Ruiz…") y solo se usa cuando no hay otra.
+            val opening = all.firstOrNull()?.takeIf { all.getOrNull(1)?.first()?.isLowerCase() == true }
+            val fixed = listOfNotNull(opening) + all.drop(1).filter { it.first().isLowerCase() }
+            return fixed.filter { it.length >= 5 }.ifEmpty { all.filter { it.length >= 5 }.take(1) }.map { it.normalizedKey() }.distinct()
+        }
+        val words = fixedWords(beforeAmount).ifEmpty { fixedWords(text) }.take(2)
+        val normalized = text.normalizedKey()
+        val direction = if (incomeHints.any { normalized.contains(it) }) TxType.INCOME else TxType.EXPENSE
+        return words.joinToString(", ") to direction
+    }
+
+    /**
+     * Una compra en cuotas ya anotada a mano cuyo total es el monto del aviso: el banco avisa el
+     * total, pero en la app está repartido en cuotas. Vale si se anotó o empieza a cobrarse ese
+     * día o los vecinos. [plans] ya viene filtrado por tarjeta y total.
+     */
+    fun planAlreadyEntered(postedAt: Long, plans: List<InstallmentPlanEntity>, zone: ZoneId = Dates.zone()): InstallmentPlanEntity? {
+        val day = Dates.toDate(postedAt, zone).toEpochDay()
+        return plans
+            .filter {
+                kotlin.math.abs(Dates.toDate(it.createdAt, zone).toEpochDay() - day) <= 1 || kotlin.math.abs(it.firstChargeEpochDay - day) <= 1
+            }
+            .minByOrNull { kotlin.math.abs(it.createdAt - postedAt) }
     }
 
     const val CROSS_SOURCE_WINDOW = 3 * 60_000L
