@@ -42,5 +42,10 @@ object MigrationSql {
         5 to listOf(
             "ALTER TABLE `accounts` ADD COLUMN `reservedCents` INTEGER NOT NULL DEFAULT 0",
         ),
+        // Versión 7: metas de ahorro.
+        6 to listOf(
+            "CREATE TABLE IF NOT EXISTS `goals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
+                "`targetCents` INTEGER NOT NULL, `savedCents` INTEGER NOT NULL DEFAULT 0, `dueEpochDay` INTEGER)",
+        ),
     )
 }

@@ -69,6 +69,7 @@ import app.controlfinanciero.data.db.CategoryKind
 import app.controlfinanciero.data.db.TransactionEntity
 import app.controlfinanciero.data.db.TripEntity
 import app.controlfinanciero.domain.Bills
+import app.controlfinanciero.domain.Ledger
 import app.controlfinanciero.domain.CategoryTree
 import app.controlfinanciero.domain.GeoPoint
 import app.controlfinanciero.domain.Trips
@@ -218,7 +219,9 @@ class EditorViewModel @Inject constructor(
             val accounts = repository.accounts.first()
             val categories = repository.categories.first()
             val existing = request.txId?.let { repository.getTransaction(it) }
-            val usable = accounts.filter { !it.archived }
+            // El "Efectivo" que nunca se usó no ocupa lugar entre las cuentas, salvo que se pida.
+            val unused = Ledger.unusedCash(accounts, repository.transactions.first()) - setOfNotNull(request.accountId, request.toAccountId)
+            val usable = accounts.filter { !it.archived && it.id !in unused }
             val trips = repository.trips.first()
             val autoLocation = settings.settings.first().locationEnabled && location.hasPermission()
             // Un cobro capturado que corresponde a un pago fijo compartido se abre ya repartido.

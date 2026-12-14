@@ -135,6 +135,19 @@ data class InstallmentPlanEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+/** Meta de ahorro: un monto al que se quiere llegar, con lo que ya se guardó para ella. */
+@Serializable
+@Entity(tableName = "goals")
+data class GoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val targetCents: Long,
+    /** Lo guardado hasta hoy. Sigue en las cuentas, pero no cuenta como libre para gastar. */
+    @ColumnInfo(defaultValue = "0") val savedCents: Long = 0,
+    /** Fecha para la que se quiere tener, como día epoch; null si no tiene fecha. */
+    val dueEpochDay: Long? = null,
+)
+
 @Serializable
 @Entity(tableName = "budgets")
 data class BudgetEntity(

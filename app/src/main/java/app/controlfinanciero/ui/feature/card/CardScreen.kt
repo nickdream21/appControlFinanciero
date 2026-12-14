@@ -1,5 +1,10 @@
 package app.controlfinanciero.ui.feature.card
 
+import androidx.compose.ui.text.input.KeyboardType
+import app.controlfinanciero.ui.designsystem.TextAction
+import app.controlfinanciero.ui.designsystem.AppTextField
+import app.controlfinanciero.ui.designsystem.AppSheet
+import app.controlfinanciero.domain.Insights
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -123,6 +128,9 @@ fun CardScreen(onAddCard: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
     var planToDelete by remember { mutableStateOf<PlanProgress?>(null) }
+
+    var simulating by remember { mutableStateOf(false) }
+    if (simulating) InstallmentSimulator(onDismiss = { simulating = false })
 
     ScreenScaffold(title = "Tarjeta") {
         val card = state.card
@@ -262,6 +270,10 @@ fun CardScreen(onAddCard: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel
             }
         }
 
+        item(key = "simulate") {
+            TextAction("Simular una compra en cuotas", Modifier.gutter()) { simulating = true }
+        }
+
         if (state.schedule.isNotEmpty()) {
             item(key = "schedule-header") { SectionHeader("Próximos pagos") }
             item(key = "schedule") {
@@ -340,5 +352,55 @@ fun CardScreen(onAddCard: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel
             },
             dismissButton = { TextButton(onClick = { planToDelete = null }) { Text("Cancelar") } },
         )
+    }
+}
+
+/** Cuánto sale de verdad una compra en cuotas: cuota mensual, total e intereses. */
+@Composable
+private fun InstallmentSimulator(onDismiss: () -> Unit) {
+    val colors = Ui.colors
+    var amount by remember { mutableStateOf("") }
+    var rate by remember { mutableStateOf("") }
+    var count by remember { mutableStateOf(6) }
+    val cents = Money.parse(amount)
+    val tea = rate.replace(',', '.').toDoubleOrNull() ?: 0.0
+
+    AppSheet(onDismiss = onDismiss, title = "Simular cuotas") {
+        AppTextField(amount, { amount = it }, "Precio de la compra", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
+        Spacer(Modifier.height(Spacing.md))
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            listOf(2, 3, 6, 12, 18, 24, 36).forEach { option ->
+                Chip("$option cuotas", selected = count == option) { count = option }
+            }
+        }
+        Spacer(Modifier.height(Spacing.md))
+        AppTextField(rate, { rate = it.take(6) }, "Tasa anual (TEA) en % · 0 si es sin intereses", keyboardType = KeyboardType.Decimal)
+        Footnote("La TEA figura en el estado de cuenta de la tarjeta o en el voucher de la compra.")
+
+        if (cents != null && cents > 0) {
+            val quote = Insights.installments(cents, count, tea)
+            Spacer(Modifier.height(Spacing.lg))
+            GroupCard {
+                ListRow(
+                    title = "Cuota mensual",
+                    subtitle = "Durante $count meses, se resta de lo libre cada mes",
+                    trailing = { Text(Money.format(quote.monthlyCents), style = Type.money, color = colors.label) },
+                    divider = true,
+                )
+                ListRow(
+                    title = "Pagas en total",
+                    trailing = { Text(Money.format(quote.totalCents), style = Type.money, color = colors.label) },
+                    divider = true,
+                )
+                ListRow(
+                    title = "Intereses",
+                    subtitle = if (quote.interestCents > 0) "${quote.interestCents * 100 / cents}% más que al contado" else "Sin intereses",
+                    trailing = {
+                        Text(Money.format(quote.interestCents), style = Type.money, color = if (quote.interestCents > 0) colors.negative else colors.positive)
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(Spacing.lg))
     }
 }

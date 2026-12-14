@@ -8,6 +8,7 @@ import app.controlfinanciero.data.db.AccountEntity
 import app.controlfinanciero.data.db.AccountType
 import app.controlfinanciero.data.db.AppDatabase
 import app.controlfinanciero.data.db.BudgetEntity
+import app.controlfinanciero.data.db.GoalEntity
 import app.controlfinanciero.data.db.BillEntity
 import app.controlfinanciero.data.db.CategoryEntity
 import app.controlfinanciero.data.db.CategoryKind
@@ -48,6 +49,7 @@ class FinanceRepository @Inject constructor(
     val transactions: Flow<List<TransactionEntity>> = txDao.observeAll()
     val plans: Flow<List<InstallmentPlanEntity>> = planDao.observeAll()
     val budgets: Flow<List<BudgetEntity>> = budgetDao.observeAll()
+    val goals: Flow<List<GoalEntity>> = db.goalDao().observeAll()
     val places: Flow<List<PlaceEntity>> = db.placeDao().observeAll()
     val trips: Flow<List<TripEntity>> = db.tripDao().observeVisible()
     val bills: Flow<List<BillEntity>> = db.billDao().observeAll()
@@ -303,6 +305,12 @@ class FinanceRepository @Inject constructor(
     }
 
     // Presupuestos
+
+    suspend fun saveGoal(goal: GoalEntity) {
+        db.goalDao().upsert(goal.copy(savedCents = goal.savedCents.coerceAtLeast(0)))
+    }
+
+    suspend fun deleteGoal(id: Long) = db.goalDao().delete(id)
 
     suspend fun setBudget(categoryId: Long, limitCents: Long?) {
         if (limitCents == null || limitCents <= 0) budgetDao.delete(categoryId)

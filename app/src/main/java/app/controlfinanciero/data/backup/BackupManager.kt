@@ -8,6 +8,7 @@ import app.controlfinanciero.data.db.AccountEntity
 import app.controlfinanciero.data.db.AppDatabase
 import app.controlfinanciero.data.db.BillEntity
 import app.controlfinanciero.data.db.BudgetEntity
+import app.controlfinanciero.data.db.GoalEntity
 import app.controlfinanciero.data.db.CaptureSourceEntity
 import app.controlfinanciero.data.db.CategoryEntity
 import app.controlfinanciero.data.db.InstallmentPlanEntity
@@ -43,9 +44,11 @@ data class BackupData(
     val trips: List<TripEntity> = emptyList(),
     // Desde la versión 3.
     val bills: List<BillEntity> = emptyList(),
+    // Desde la versión 4.
+    val goals: List<GoalEntity> = emptyList(),
 ) {
     companion object {
-        const val CURRENT_VERSION = 3
+        const val CURRENT_VERSION = 4
     }
 }
 
@@ -146,6 +149,7 @@ class BackupManager @Inject constructor(
             places = db.placeDao().getAll(),
             trips = db.tripDao().getAll(),
             bills = db.billDao().getAll(),
+            goals = db.goalDao().getAll(),
         )
     }
 
@@ -159,6 +163,7 @@ class BackupManager @Inject constructor(
         db.placeDao().clear()
         db.tripDao().clear()
         db.billDao().clear()
+        db.goalDao().clear()
         capture.clearRaw()
         capture.clearSources()
         capture.clearRules()
@@ -173,6 +178,7 @@ class BackupManager @Inject constructor(
         db.transactionDao().insertAll(data.transactions.map { it.copy(rawNotificationId = null) })
         db.budgetDao().insertAll(data.budgets)
         db.billDao().insertAll(data.bills)
+        db.goalDao().insertAll(data.goals)
         capture.insertSources(data.sources)
         capture.insertRules(data.rules)
         capture.insertMerchantRules(data.merchantRules)

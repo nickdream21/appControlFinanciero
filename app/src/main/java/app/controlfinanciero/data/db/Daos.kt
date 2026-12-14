@@ -354,3 +354,24 @@ interface BillDao {
     @Query("DELETE FROM bills")
     suspend fun clear()
 }
+
+@Dao
+interface GoalDao {
+    @Query("SELECT * FROM goals ORDER BY id")
+    fun observeAll(): Flow<List<GoalEntity>>
+
+    @Query("SELECT * FROM goals ORDER BY id")
+    suspend fun getAll(): List<GoalEntity>
+
+    @Upsert
+    suspend fun upsert(goal: GoalEntity): Long
+
+    @Insert
+    suspend fun insertAll(goals: List<GoalEntity>)
+
+    @Query("DELETE FROM goals WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM goals")
+    suspend fun clear()
+}

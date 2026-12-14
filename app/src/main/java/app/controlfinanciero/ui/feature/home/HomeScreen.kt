@@ -87,6 +87,7 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.ui.semantics.Role
@@ -139,6 +140,7 @@ data class HomeState(
     val bills: List<BillStatus> = emptyList(),
     /** Lo disponible menos lo ya comprometido, con su desglose. */
     val freedom: FreedomSummary? = null,
+    val goals: List<app.controlfinanciero.data.db.GoalEntity> = emptyList(),
     /** Consejos, del más urgente al menos. */
     val advice: List<Advice> = emptyList(),
 )
@@ -153,9 +155,9 @@ class HomeViewModel @Inject constructor(repository: FinanceRepository, private v
         combine(repository.accounts, repository.categories, repository.transactions, ::Triple),
         repository.budgets,
         repository.trips,
-        repository.bills,
+        combine(repository.bills, repository.goals, ::Pair),
         adviceSource.advice,
-    ) { (accounts, categories, txs), budgets, trips, bills, advice ->
+    ) { (accounts, categories, txs), budgets, trips, (bills, goals), advice ->
         val now = System.currentTimeMillis()
         val today = LocalDate.now()
         val month = YearMonth.from(today)
@@ -174,7 +176,8 @@ class HomeViewModel @Inject constructor(repository: FinanceRepository, private v
             incomeCents = summary.incomeCents,
             expenseCents = summary.expenseCents,
             bills = Bills.statuses(bills, txs, parents, today),
-            freedom = Freedom.compute(accounts, txs, bills, parents, today, now),
+            freedom = Freedom.compute(accounts, txs, bills, parents, today, now, goalsCents = goals.sumOf { it.savedCents }),
+            goals = goals,
             advice = advice,
             activeTrip = Trips.tripOn(today.toEpochDay(), trips)?.let { Trips.summary(it, txs) },
             budgetLimitCents = budgets.sumOf { it.limitCents },
@@ -196,6 +199,7 @@ fun HomeScreen(
     onOpenBudgets: () -> Unit,
     onOpenBills: () -> Unit,
     onOpenPeople: () -> Unit,
+    onOpenGoals: () -> Unit,
     onOpenAdvice: () -> Unit,
     onOpenAdviceTarget: (AdviceTarget) -> Unit,
     onOpenTransactions: () -> Unit,
@@ -371,8 +375,24 @@ fun HomeScreen(
                     )
                 }
                 // El presupuesto solo ocupa lugar cuando hay topes definidos; se crean desde Ajustes.
-                if (state.budgetLimitCents > 0) {
-                    Row(Modifier.height(IntrinsicSize.Min)) {
+                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
+                    val saved = state.goals.sumOf { it.savedCents }
+                    val target = state.goals.sumOf { it.targetCents }
+                    SummaryTile(
+                        label = "Metas",
+                        value = if (state.goals.isEmpty()) "Crear meta" else Money.format(saved),
+                        detail = when {
+                            state.goals.isEmpty() -> "Ahorra para algo concreto"
+                            state.goals.size == 1 -> "${state.goals.first().name} · de ${Money.format(target)}"
+                            else -> "Guardado en ${state.goals.size} metas"
+                        },
+                        icon = Icons.Rounded.Flag,
+                        color = colors.positive,
+                        progress = if (target > 0) saved.toFloat() / target else null,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenGoals,
+                    )
+                    if (state.budgetLimitCents > 0) {
                         SummaryTile(
                             label = "Presupuesto",
                             value = if (state.budgetLimitCents > 0) "${state.budgetSpentCents * 100 / state.budgetLimitCents} % usado" else "Sin tope",

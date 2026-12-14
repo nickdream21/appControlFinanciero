@@ -57,6 +57,21 @@ object Ledger {
      */
     fun initialToMatch(initialCents: Long, shownCents: Long, realCents: Long): Long = initialCents + (realCents - shownCents)
 
+    /**
+     * Cuentas de efectivo que nunca se usaron (saldo de partida cero y ningún movimiento): no hace
+     * falta ofrecerlas al registrar. Si es la única cuenta con plata, se conserva.
+     */
+    fun unusedCash(accounts: List<AccountEntity>, txs: List<TransactionEntity>): Set<Long> {
+        val money = accounts.filter { !it.archived && it.type.holdsMoney }
+        val used = HashSet<Long>()
+        for (tx in txs) {
+            used += tx.accountId
+            tx.toAccountId?.let(used::add)
+        }
+        val unused = money.filter { it.type == AccountType.CASH && it.initialBalanceCents == 0L && it.id !in used }.mapTo(HashSet()) { it.id }
+        return if (unused.size == money.size) emptySet() else unused
+    }
+
     fun balances(accounts: List<AccountEntity>, txs: List<TransactionEntity>, until: Long): Map<Long, Long> {
         val result = accounts.associate { it.id to it.initialBalanceCents }.toMutableMap()
         for (tx in txs) {

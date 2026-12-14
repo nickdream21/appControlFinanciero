@@ -44,6 +44,8 @@ object Freedom {
         today: LocalDate,
         now: Long,
         zone: ZoneId = Dates.zone(),
+        /** Lo guardado para metas de ahorro: está en las cuentas pero no es para gastar. */
+        goalsCents: Long = 0,
     ): FreedomSummary {
         val active = accounts.filter { !it.archived }
         val balances = Ledger.balances(accounts, txs, now)
@@ -60,6 +62,7 @@ object Freedom {
             val reserved = account.reservedCents.coerceAtMost((balances[account.id] ?: 0L).coerceAtLeast(0))
             if (reserved > 0) lines += FreedomLine("Apartado en ${account.name}", reserved)
         }
+        if (goalsCents > 0) lines += FreedomLine("Guardado para tus metas", goalsCents)
         for (person in active.filter { it.type == AccountType.PERSON }) {
             val balance = balances[person.id] ?: 0L
             if (balance < 0) lines += FreedomLine("Le debes a ${person.name}", -balance)

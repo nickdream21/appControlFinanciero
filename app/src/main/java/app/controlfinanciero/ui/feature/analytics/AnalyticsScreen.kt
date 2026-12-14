@@ -1,5 +1,10 @@
 package app.controlfinanciero.ui.feature.analytics
 
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.ui.platform.LocalContext
+import app.controlfinanciero.report.MonthPdf
+import app.controlfinanciero.domain.Insights
+import app.controlfinanciero.domain.MonthClose
 import app.controlfinanciero.ui.designsystem.Footnote
 import app.controlfinanciero.domain.Recurring
 import app.controlfinanciero.domain.RecurringCharge
@@ -86,6 +91,8 @@ data class AnalyticsState(
     val breakdown: List<CategorySpend> = emptyList(),
     val trend: List<MonthTotals> = emptyList(),
     val recurring: List<RecurringCharge> = emptyList(),
+    /** Cierre del mes elegido: de aquí salen los gastos hormiga y el PDF. */
+    val close: MonthClose? = null,
 ) {
     val canGoForward: Boolean get() = month < YearMonth.now()
 }
@@ -98,9 +105,10 @@ class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : Vi
     val state: StateFlow<AnalyticsState> = combine(
         repository.transactions,
         repository.categories,
+        repository.accounts,
         month,
         showIncome,
-    ) { txs, categories, month, showIncome ->
+    ) { txs, categories, accounts, month, showIncome ->
         val kind = if (showIncome) TxType.INCOME else TxType.EXPENSE
         val parents = CategoryTree.parents(categories)
         val summary = Ledger.monthSummary(txs, month, kind, parents = parents)
@@ -124,6 +132,7 @@ class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : Vi
             breakdown = Ledger.categoryBreakdown(summary, categories),
             trend = trend,
             recurring = Recurring.detect(txs, LocalDate.now()),
+            close = MonthClose.build(month, accounts, categories, txs),
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalyticsState())
 
@@ -137,6 +146,7 @@ class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : Vi
 fun AnalyticsScreen(onOpenPlaces: () -> Unit, onOpenTrips: () -> Unit, viewModel: AnalyticsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
+    val context = LocalContext.current
 
     ScreenScaffold(title = "Análisis") {
         item(key = "month") {
@@ -217,6 +227,45 @@ fun AnalyticsScreen(onOpenPlaces: () -> Unit, onOpenTrips: () -> Unit, viewModel
                     }
                 }
                 Footnote("Suman ${Money.format(state.recurring.sumOf { it.cents })} al mes. Se detectan cuando un mismo cobro se repite cada mes.")
+            }
+        }
+
+        val leaks = state.close?.leaks
+        if (!state.showIncome && leaks != null && leaks.cents > 0) {
+            item(key = "leaks-header") { SectionHeader("Gastos hormiga") }
+            item(key = "leaks") {
+                GroupCard(Modifier.gutter()) {
+                    leaks.top.take(5).forEachIndexed { index, leak ->
+                        ListRow(
+                            title = leak.label,
+                            subtitle = "${leak.count} veces · ${Money.format(leak.cents / leak.count)} cada una",
+                            trailing = { Text(Money.format(leak.cents), style = Type.money, color = colors.label) },
+                            divider = index < minOf(leaks.top.size, 5) - 1,
+                        )
+                    }
+                }
+                Footnote("Compras de hasta ${Money.format(Insights.SMALL_CENTS)} que se repiten: ${Money.format(leaks.cents)} este mes. Si cada mes es igual, ${Money.format(leaks.yearCents)} al año.")
+            }
+        }
+
+        state.close?.takeIf { it.incomeCents > 0 || it.expenseCents > 0 }?.let { close ->
+            item(key = "close-header") { SectionHeader("Cierre de mes") }
+            item(key = "close") {
+                GroupCard(Modifier.gutter()) {
+                    ListRow(
+                        title = if (close.savedCents >= 0) "Te quedó ${Money.format(close.savedCents)}" else "Gastaste ${Money.format(-close.savedCents)} de más",
+                        subtitle = "Entró ${Money.format(close.incomeCents)} · salió ${Money.format(close.expenseCents)}",
+                        subtitleLines = 2,
+                        divider = true,
+                    )
+                    ListRow(
+                        title = "Compartir el cierre en PDF",
+                        subtitle = "Resumen, categorías y gastos más grandes de ${Dates.monthLabel(close.month).lowercase(Dates.locale)}",
+                        leading = { IconBadge(Icons.Rounded.PictureAsPdf, colors.accent) },
+                        showChevron = true,
+                        onClick = { runCatching { MonthPdf.share(context, MonthPdf.write(context, close)) } },
+                    )
+                }
             }
         }
 

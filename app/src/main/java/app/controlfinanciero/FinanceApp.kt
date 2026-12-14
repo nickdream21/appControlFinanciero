@@ -61,7 +61,7 @@ class FinanceApp : Application() {
         reconnectNotificationReader()
         // El widget muestra lo libre: se repinta cuando cambian los movimientos, cuentas o pagos fijos.
         scope.launch {
-            combine(repository.transactions, repository.accounts, repository.bills) { _, _, _ -> }
+            combine(repository.transactions, repository.accounts, repository.bills, repository.goals) { _, _, _, _ -> }
                 .debounce(1_500)
                 .collect { runCatching { FreeWidget.refresh(this@FinanceApp) } }
         }

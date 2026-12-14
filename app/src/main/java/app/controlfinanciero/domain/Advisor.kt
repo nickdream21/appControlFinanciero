@@ -6,6 +6,7 @@ import app.controlfinanciero.core.Money
 import app.controlfinanciero.data.db.AccountEntity
 import app.controlfinanciero.data.db.AccountType
 import app.controlfinanciero.data.db.BillEntity
+import app.controlfinanciero.data.db.GoalEntity
 import app.controlfinanciero.data.db.BudgetEntity
 import app.controlfinanciero.data.db.CategoryEntity
 import app.controlfinanciero.data.db.TransactionEntity
@@ -19,7 +20,7 @@ import java.time.temporal.ChronoUnit
 enum class AdviceKind { PAY, AVOID, DO }
 
 /** Pantalla donde se resuelve un consejo. */
-enum class AdviceTarget { BILLS, CARD, BUDGETS, INBOX, SETTINGS, ANALYTICS, TRANSACTIONS, CAPTURE, UNRECOGNIZED, UPDATE }
+enum class AdviceTarget { BILLS, CARD, BUDGETS, INBOX, SETTINGS, ANALYTICS, TRANSACTIONS, CAPTURE, UNRECOGNIZED, UPDATE, GOALS }
 
 data class Advice(
     val kind: AdviceKind,
@@ -49,6 +50,7 @@ data class AdviceInput(
     val updateVersion: String? = null,
     val updateDetail: String = "",
     val zone: ZoneId = Dates.zone(),
+    val goals: List<GoalEntity> = emptyList(),
 )
 
 /**
@@ -70,6 +72,9 @@ object Advisor {
         budgets(input, summary, names, month)
         trend(input, summary, parents, names, month)
         balance(input, summary, month)
+        pace(input, parents)
+        leaks(input, month)
+        goals(input)
         housekeeping(input, summary, names)
         app(input)
     }.sortedByDescending { it.priority }
@@ -272,11 +277,61 @@ object Advisor {
                 Advice(
                     AdviceKind.DO, 15,
                     "Te están sobrando ${Money.format(left)} este mes",
-                    "Aparta una parte antes de que se diluya: primero para adelantar deuda de tarjeta, luego para un fondo de emergencia.",
-                    AdviceTarget.ANALYTICS,
+                    "Aparta una parte antes de que se diluya: primero para adelantar deuda de tarjeta, luego guárdala en una meta.",
+                    AdviceTarget.GOALS,
                 ),
             )
         }
+    }
+
+    /** Avisa antes de que falte: si al ritmo de la última semana lo libre no llega al próximo ingreso. */
+    private fun MutableList<Advice>.pace(input: AdviceInput, parents: Map<Long, Long>) {
+        val freedom = Freedom.compute(
+            input.accounts, input.txs, input.bills, parents, input.today, input.now, input.zone,
+            goalsCents = input.goals.sumOf { it.savedCents },
+        )
+        val pace = Insights.pace(freedom, input.accounts, input.txs, input.bills, parents, input.today, input.zone) ?: return
+        val until = if (freedom.untilIsIncome) "tu próximo ingreso" else "fin de mes"
+        add(
+            Advice(
+                AdviceKind.AVOID, 72,
+                "A este ritmo lo libre se acaba el ${Dates.short(pace.runsOut)}",
+                "Esta semana gastaste ${Money.format(pace.perDayCents)} por día y te quedan ${Money.format(freedom.freeCents)} libres: " +
+                    "se acabarían ${pace.daysShort} días antes de $until. Para llegar, gasta como máximo ${Money.format(freedom.perDayCents)} por día.",
+                AdviceTarget.TRANSACTIONS,
+            ),
+        )
+    }
+
+    private fun MutableList<Advice>.leaks(input: AdviceInput, month: YearMonth) {
+        val leaks = Insights.leaks(input.txs, input.categories, month, input.zone)
+        if (leaks.cents < SOLES_50) return
+        val top = leaks.top.first()
+        add(
+            Advice(
+                AdviceKind.AVOID, 28,
+                "Gastos hormiga: ${Money.format(leaks.cents)} este mes",
+                "${leaks.count} compras pequeñas que se repiten; la mayor es ${top.label} (${top.count} veces, ${Money.format(top.cents)}). " +
+                    "Si cada mes es igual, en un año son ${Money.format(leaks.yearCents)}.",
+                AdviceTarget.ANALYTICS,
+            ),
+        )
+    }
+
+    private fun MutableList<Advice>.goals(input: AdviceInput) {
+        // Con una meta alcanza un recordatorio: la que vence primero y aún no se cumple.
+        val (goal, plan) = input.goals.map { it to Insights.goalPlan(it, input.today) }
+            .filter { it.second.perMonthCents != null && !it.second.overdue }
+            .minByOrNull { it.first.dueEpochDay ?: Long.MAX_VALUE } ?: return
+        if (input.today.dayOfMonth > 7) return
+        add(
+            Advice(
+                AdviceKind.DO, 18,
+                "Guarda ${Money.format(plan.perMonthCents ?: 0)} para ${goal.name}",
+                "Te faltan ${Money.format(plan.remainingCents)} y quedan ${plan.monthsLeft} meses. Apártalo a inicio de mes, antes de gastarlo.",
+                AdviceTarget.GOALS,
+            ),
+        )
     }
 
     private fun MutableList<Advice>.housekeeping(input: AdviceInput, summary: MonthSummary, names: Map<Long, String>) {

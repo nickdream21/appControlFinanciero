@@ -33,11 +33,12 @@ class AdviceSource @Inject constructor(
 
     val advice: Flow<List<Advice>> = combine(
         combine(repository.accounts, repository.categories, repository.transactions, ::Triple),
-        combine(repository.budgets, repository.bills, repository.unrecognizedCount, ::Triple),
+        combine(repository.budgets, combine(repository.bills, repository.goals, ::Pair), repository.unrecognizedCount, ::Triple),
         settings.settings,
         updater.status,
         capture,
-    ) { (accounts, categories, txs), (budgets, bills, unrecognized), settings, update, capture ->
+    ) { (accounts, categories, txs), (budgets, billsAndGoals, unrecognized), settings, update, capture ->
+        val (bills, goals) = billsAndGoals
         Advisor.advise(
             AdviceInput(
                 today = LocalDate.now(),
@@ -47,6 +48,7 @@ class AdviceSource @Inject constructor(
                 txs = txs,
                 budgets = budgets,
                 bills = bills,
+                goals = goals,
                 autoBackup = settings.autoBackup,
                 lastBackupAt = settings.lastBackupAt,
                 unrecognizedCount = unrecognized,

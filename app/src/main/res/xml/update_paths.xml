@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Única carpeta que se comparte con el instalador de Android: la del APK descargado. -->
+<!-- Solo se comparten dos carpetas: la del APK descargado (con el instalador de Android) y la
+     del cierre de mes en PDF, que sale únicamente cuando el usuario toca "Compartir". -->
 <paths>
     <cache-path name="actualizaciones" path="actualizaciones/" />
+    <cache-path name="reportes" path="reportes/" />
 </paths>

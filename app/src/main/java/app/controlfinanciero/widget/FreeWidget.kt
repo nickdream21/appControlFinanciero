@@ -76,6 +76,7 @@ class FreeWidget : AppWidgetProvider() {
             val freedom = Freedom.compute(
                 db.accountDao().getAll(), db.transactionDao().getAll(), db.billDao().getAll(),
                 CategoryTree.parents(categories), LocalDate.now(), System.currentTimeMillis(),
+                goalsCents = db.goalDao().getAll().sumOf { it.savedCents },
             )
             val (amount, detail) = texts(freedom, locked = deps.settings().settings.first().biometricLock)
 

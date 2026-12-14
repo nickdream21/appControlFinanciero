@@ -31,8 +31,9 @@ import javax.crypto.spec.GCMParameterSpec
         PlaceEntity::class,
         TripEntity::class,
         BillEntity::class,
+        GoalEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,6 +46,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun placeDao(): PlaceDao
     abstract fun tripDao(): TripDao
     abstract fun billDao(): BillDao
+    abstract fun goalDao(): GoalDao
 
     companion object {
         val MIGRATION_1_2 = migration(1, 2)
@@ -52,6 +54,7 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_3_4 = migration(3, 4)
         val MIGRATION_4_5 = migration(4, 5)
         val MIGRATION_5_6 = migration(5, 6)
+        val MIGRATION_6_7 = migration(6, 7)
 
         private fun migration(from: Int, to: Int) = object : Migration(from, to) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -64,7 +67,7 @@ abstract class AppDatabase : RoomDatabase() {
             val passphrase = DatabaseKey(context).passphrase()
             return Room.databaseBuilder(context, AppDatabase::class.java, "finanzas.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
         }
     }
