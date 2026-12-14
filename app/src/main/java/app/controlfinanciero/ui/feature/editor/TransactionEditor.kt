@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -63,6 +65,8 @@ import app.controlfinanciero.data.db.CategoryEntity
 import app.controlfinanciero.data.db.CategoryKind
 import app.controlfinanciero.data.db.TransactionEntity
 import app.controlfinanciero.data.db.TripEntity
+import app.controlfinanciero.domain.Bills
+import app.controlfinanciero.domain.CategoryTree
 import app.controlfinanciero.domain.GeoPoint
 import app.controlfinanciero.domain.Trips
 import app.controlfinanciero.domain.point
@@ -113,6 +117,8 @@ data class EditorRequest(
     val categoryId: Long? = null,
     /** Aviso no reconocido que este movimiento resuelve. */
     val rawId: Long? = null,
+    /** Gasto que se reparte entre varias personas (1: solo del usuario). */
+    val splitAmong: Int = 1,
     val nonce: Long = System.nanoTime(),
 )
 
@@ -138,6 +144,12 @@ data class EditorState(
     val placeName: String? = null,
     /** El usuario quitó la ubicación a propósito: no se debe volver a tomar al guardar. */
     val locationCleared: Boolean = false,
+    /** El punto se tomó solo al abrir el formulario: deja de valer si se cambia la fecha. */
+    val pointIsAuto: Boolean = false,
+    /** Entre cuántas personas se reparte el gasto; con 1 es todo del usuario. */
+    val splitAmong: Int = 1,
+    /** Persona que queda debiendo la parte de los demás; null usa la cuenta "Me deben". */
+    val splitAccountId: Long? = null,
     val autoLocation: Boolean = false,
     val locating: Boolean = false,
     val saving: Boolean = false,
@@ -154,6 +166,11 @@ data class EditorState(
             else -> "Sin ubicación"
         }
     val amountCents: Long get() = digits.toLongOrNull() ?: 0L
+    val people: List<AccountEntity> get() = accounts.filter { it.type == AccountType.PERSON }
+    val canSplit: Boolean
+        get() = type == TxType.EXPENSE && installments <= 1 && account?.type != AccountType.PERSON
+    /** Parte del usuario cuando el gasto se reparte. */
+    val shareCents: Long get() = if (canSplit) Bills.share(amountCents, splitAmong) else amountCents
     val account: AccountEntity? get() = accounts.firstOrNull { it.id == accountId }
     val visibleCategories: List<CategoryEntity>
         get() {
@@ -191,6 +208,11 @@ class EditorViewModel @Inject constructor(
             val usable = accounts.filter { !it.archived }
             val trips = repository.trips.first()
             val autoLocation = settings.settings.first().locationEnabled && location.hasPermission()
+            // Un cobro capturado que corresponde a un pago fijo compartido se abre ya repartido.
+            val sharedBill = existing?.takeIf { it.status == TxStatus.PENDING && it.type == TxType.EXPENSE }?.let { tx ->
+                val parents = CategoryTree.parents(categories)
+                repository.bills.first().firstOrNull { it.sharedAmong > 1 && Bills.matches(it, tx, parents) }
+            }
             _state.value = if (existing != null) {
                 EditorState(
                     loaded = true,
@@ -210,6 +232,7 @@ class EditorViewModel @Inject constructor(
                     placeName = existing.placeId?.let { id -> repository.places.first().firstOrNull { it.id == id }?.name },
                     trips = trips,
                     tripExcluded = existing.tripExcluded,
+                    splitAmong = sharedBill?.sharedAmong ?: 1,
                 )
             } else {
                 EditorState(
@@ -217,7 +240,7 @@ class EditorViewModel @Inject constructor(
                     type = request.type,
                     digits = request.amountCents?.takeIf { it > 0 }?.toString().orEmpty(),
                     accountId = request.accountId
-                        ?: usable.firstOrNull { it.type != AccountType.CREDIT_CARD && it.id != request.toAccountId }?.id
+                        ?: usable.firstOrNull { it.type.holdsMoney && it.id != request.toAccountId }?.id
                         ?: usable.firstOrNull()?.id,
                     toAccountId = request.toAccountId,
                     categoryId = request.categoryId,
@@ -226,8 +249,11 @@ class EditorViewModel @Inject constructor(
                     categories = categories,
                     autoLocation = autoLocation,
                     trips = trips,
+                    splitAmong = request.splitAmong.coerceIn(1, 20),
                 )
             }
+            // En uno nuevo se busca dónde está el usuario apenas se abre, para que vea el lugar antes de guardar.
+            if (existing == null && autoLocation) locate(auto = true)
         }
     }
 
@@ -242,14 +268,32 @@ class EditorViewModel @Inject constructor(
     fun setChannel(value: String) = _state.update { it.copy(channel = if (it.channel == value) null else value) }
     fun setMerchant(value: String) = _state.update { it.copy(merchant = value.take(60)) }
     fun setNote(value: String) = _state.update { it.copy(note = value.take(200)) }
-    fun setDate(date: LocalDate) = _state.update { it.copy(date = date) }
-    fun setPoint(point: GeoPoint?) = _state.update { it.copy(point = point, placeName = null, locationCleared = point == null) }
+    fun setDate(date: LocalDate) = _state.update {
+        // Lo que se tomó solo es de hoy: no sirve para un movimiento de otro día.
+        if (it.pointIsAuto && date != LocalDate.now()) it.copy(date = date, point = null, placeName = null, pointIsAuto = false)
+        else it.copy(date = date)
+    }
+    fun setPoint(point: GeoPoint?) = _state.update { it.copy(point = point, placeName = null, locationCleared = point == null, pointIsAuto = false) }
+    fun setSplit(among: Int) = _state.update { it.copy(splitAmong = among.coerceIn(1, 20)) }
+    fun setSplitAccount(id: Long) = _state.update { it.copy(splitAccountId = id) }
     fun setTripExcluded(excluded: Boolean) = _state.update { it.copy(tripExcluded = excluded) }
 
-    fun useCurrentLocation() = viewModelScope.launch {
+    fun useCurrentLocation() = locate(auto = false)
+
+    private fun locate(auto: Boolean) = viewModelScope.launch {
         _state.update { it.copy(locating = true) }
-        val point = location.current()
-        _state.update { if (point != null) it.copy(locating = false, point = point, placeName = null, locationCleared = false) else it.copy(locating = false) }
+        val point = if (auto) location.forMovement(timeoutMillis = 6_000) else location.current()
+        // El nombre necesita conexión; sin ella queda el punto y el nombre se pone después.
+        val name = point?.let { found -> runCatching { location.nameOf(found) }.getOrNull() }
+            ?.let { place -> listOfNotNull(place.name, place.city?.takeIf { it != place.name }).joinToString(", ") }
+        _state.update {
+            when {
+                point == null -> it.copy(locating = false)
+                // Mientras se buscaba, el usuario eligió otro punto, lo quitó o cambió el día.
+                auto && (it.point != null || it.locationCleared || it.date != LocalDate.now()) -> it.copy(locating = false)
+                else -> it.copy(locating = false, point = point, placeName = name, locationCleared = false, pointIsAuto = auto)
+            }
+        }
     }
 
     fun setInstallments(count: Int) = _state.update { it.copy(installments = count.coerceIn(1, 48)) }
@@ -266,16 +310,21 @@ class EditorViewModel @Inject constructor(
             val isTransfer = s.type == TxType.TRANSFER
             val existing = s.editing
             // En uno nuevo de hoy, si no se eligió punto ni se quitó, se usa la ubicación actual.
+            val split = s.canSplit && s.splitAmong > 1 && s.amountCents > s.shareCents
+            val amount = if (split) s.shareCents else s.amountCents
+            val occurredAt = when {
+                existing != null && Dates.toDate(existing.occurredAt) == s.date -> existing.occurredAt
+                else -> timestampFor(s.date)
+            }
             val where = s.point ?: if (existing == null && !s.locationCleared && s.date == LocalDate.now()) location.forMovement(timeoutMillis = 4_000) else null
 
             val txId: Long? = when {
                 existing != null -> {
-                    val keepsDay = Dates.toDate(existing.occurredAt) == s.date
                     repository.saveTransaction(
                         existing.copy(
-                            amountCents = s.amountCents,
+                            amountCents = amount,
                             type = s.type,
-                            occurredAt = if (keepsDay) existing.occurredAt else timestampFor(s.date),
+                            occurredAt = occurredAt,
                             accountId = accountId,
                             toAccountId = if (isTransfer) s.toAccountId else null,
                             categoryId = if (isTransfer) null else s.categoryId,
@@ -301,9 +350,9 @@ class EditorViewModel @Inject constructor(
 
                 else -> repository.saveTransaction(
                     TransactionEntity(
-                        amountCents = s.amountCents,
+                        amountCents = amount,
                         type = s.type,
-                        occurredAt = timestampFor(s.date),
+                        occurredAt = occurredAt,
                         accountId = accountId,
                         toAccountId = if (isTransfer) s.toAccountId else null,
                         categoryId = if (isTransfer) null else s.categoryId,
@@ -315,6 +364,21 @@ class EditorViewModel @Inject constructor(
                         latitude = where?.latitude,
                         longitude = where?.longitude,
                         tripExcluded = s.tripExcluded,
+                    ),
+                )
+            }
+            if (split && txId != null) {
+                // Lo que pusiste por los demás no es gasto tuyo: sale de la cuenta y queda como plata que te deben.
+                val what = merchant ?: s.categories.firstOrNull { it.id == s.categoryId }?.name ?: "gasto compartido"
+                repository.saveTransaction(
+                    TransactionEntity(
+                        amountCents = s.amountCents - amount,
+                        type = TxType.TRANSFER,
+                        occurredAt = occurredAt,
+                        accountId = accountId,
+                        toAccountId = s.splitAccountId ?: repository.receivableAccountId(),
+                        merchant = "Parte de los demás: $what".take(60),
+                        source = TxSource.MANUAL,
                     ),
                 )
             }
@@ -378,6 +442,30 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
             autoFocus = editing == null && state.digits.isEmpty(),
         )
 
+        // El lugar se busca al abrir; se muestra aquí arriba para verlo sin bajar hasta "Lugar".
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Cambiar lugar") { showLocationOptions = true }
+                .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.Place,
+                contentDescription = null,
+                tint = if (state.point != null) colors.accent else colors.secondaryLabel,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(Spacing.xs))
+            Text(
+                text = state.locationLabel,
+                style = Type.footnote,
+                color = if (state.point != null) colors.accent else colors.secondaryLabel,
+                maxLines = 1,
+            )
+        }
+
         if (state.type != TxType.TRANSFER) {
             FieldLabel("Categoría")
             CategoryPicker(state.visibleCategories, state.categoryId, viewModel::setCategory)
@@ -432,9 +520,30 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                         maxLines = 1,
                     )
                 },
-                divider = state.canUseInstallments || state.trip != null,
+                divider = state.canSplit || state.canUseInstallments || state.trip != null,
                 onClick = { showLocationOptions = true },
             )
+            if (state.canSplit) {
+                ListRow(
+                    title = "Compartido entre",
+                    subtitle = if (state.splitAmong > 1 && state.amountCents > 0) {
+                        "Tu parte: ${Money.format(state.shareCents)}. Los otros ${Money.format(state.amountCents - state.shareCents)} quedan como plata que te deben."
+                    } else {
+                        "Solo tú. Sube el número si lo pagas a medias con otras personas."
+                    },
+                    subtitleLines = 3,
+                    trailing = {
+                        Stepper(value = state.splitAmong, max = 20, what = "personas", onChange = viewModel::setSplit)
+                    },
+                    divider = (state.splitAmong > 1 && state.people.size > 1) || state.canUseInstallments || state.trip != null,
+                )
+                if (state.splitAmong > 1 && state.people.size > 1) {
+                    Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)) {
+                        Text("Quién te debe lo demás", style = Type.footnote, color = colors.secondaryLabel, modifier = Modifier.padding(bottom = Spacing.sm))
+                        AccountChips(state.people, state.splitAccountId ?: state.people.first().id, viewModel::setSplitAccount)
+                    }
+                }
+            }
             if (state.canUseInstallments) {
                 ListRow(
                     title = "Cuotas",
@@ -597,17 +706,17 @@ private fun AmountInput(digits: String, onDigits: (String) -> Unit, color: Color
 }
 
 @Composable
-private fun Stepper(value: Int, onChange: (Int) -> Unit) {
+private fun Stepper(value: Int, max: Int = 48, what: String = "cuotas", onChange: (Int) -> Unit) {
     val colors = Ui.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
-        StepperButton(Icons.Rounded.Remove, "Menos cuotas", enabled = value > 1) { onChange(value - 1) }
+        StepperButton(Icons.Rounded.Remove, "Menos $what", enabled = value > 1) { onChange(value - 1) }
         Text(
             text = value.toString(),
             style = Type.money,
             color = colors.label,
             modifier = Modifier.padding(horizontal = Spacing.md),
         )
-        StepperButton(Icons.Rounded.Add, "Más cuotas", enabled = value < 48) { onChange(value + 1) }
+        StepperButton(Icons.Rounded.Add, "Más $what", enabled = value < max) { onChange(value + 1) }
     }
 }
 

@@ -118,6 +118,10 @@ data class HomeState(
     val loading: Boolean = true,
     val month: YearMonth = YearMonth.now(),
     val availableCents: Long = 0,
+    /** Lo que otras personas le deben al usuario. */
+    val owedToMeCents: Long = 0,
+    /** Lo que el usuario debe a otras personas; suele estar dentro del disponible. */
+    val iOweCents: Long = 0,
     val incomeCents: Long = 0,
     val expenseCents: Long = 0,
     val budgetLimitCents: Long = 0,
@@ -153,11 +157,14 @@ class HomeViewModel @Inject constructor(repository: FinanceRepository, private v
         val balances = Ledger.balances(accounts, txs, now)
         val parents = CategoryTree.parents(categories)
         val summary = Ledger.monthSummary(txs, month, parents = parents)
+        val people = active.filter { it.type == AccountType.PERSON }.map { balances[it.id] ?: 0L }
 
         HomeState(
             loading = false,
             month = month,
-            availableCents = active.filter { it.type != AccountType.CREDIT_CARD }.sumOf { balances[it.id] ?: 0L },
+            availableCents = active.filter { it.type.holdsMoney }.sumOf { balances[it.id] ?: 0L },
+            owedToMeCents = people.filter { it > 0 }.sum(),
+            iOweCents = -people.filter { it < 0 }.sum(),
             incomeCents = summary.incomeCents,
             expenseCents = summary.expenseCents,
             bills = Bills.statuses(bills, txs, parents, today),
@@ -165,7 +172,7 @@ class HomeViewModel @Inject constructor(repository: FinanceRepository, private v
             activeTrip = Trips.tripOn(today.toEpochDay(), trips)?.let { Trips.summary(it, txs) },
             budgetLimitCents = budgets.sumOf { it.limitCents },
             budgetSpentCents = budgets.sumOf { summary.byCategory[it.categoryId] ?: 0L },
-            accounts = active.filter { it.type != AccountType.CREDIT_CARD }.map { AccountBalance(it, balances[it.id] ?: 0L) },
+            accounts = active.filter { it.type.holdsMoney }.map { AccountBalance(it, balances[it.id] ?: 0L) },
             cards = active.filter { it.type == AccountType.CREDIT_CARD }.map { it to CreditCard.status(it, txs, today, now) },
             recent = Ledger.rows(
                 txs.asSequence().filter { it.occurredAt <= now && it.status == TxStatus.CONFIRMED }.take(3).toList(),
@@ -217,6 +224,16 @@ fun HomeScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text("En efectivo, cuentas y billeteras · ${Dates.monthLabel(state.month)}", style = Type.footnote, color = colors.secondaryLabel)
+                    if (state.iOweCents > 0) {
+                        Text(
+                            "Debes ${Money.format(state.iOweCents)} a otras personas: tuyo queda ${Money.format(state.availableCents - state.iOweCents)}",
+                            style = Type.footnote,
+                            color = colors.warning,
+                        )
+                    }
+                    if (state.owedToMeCents > 0) {
+                        Text("Te deben ${Money.format(state.owedToMeCents)}", style = Type.footnote, color = colors.secondaryLabel)
+                    }
                     Spacer(Modifier.height(Spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.lg)) {
                         MonthStat("Ingresos", state.incomeCents, Icons.Rounded.ArrowDownward, colors.positive, Modifier.weight(1f))

@@ -65,9 +65,27 @@ import kotlin.math.sqrt
 data class MapBubble(val point: GeoPoint, val label: String, val weight: Float)
 
 private const val SOURCE = "gastos"
-private const val STYLE_LIGHT = "https://tiles.openfreemap.org/styles/positron"
-private const val STYLE_DARK = "https://tiles.openfreemap.org/styles/dark"
+// Estilo a color con calles, parques y lugares (restaurantes, hospitales, tiendas) con su ícono y
+// nombre. Se usa también con el tema oscuro: el estilo oscuro no trae lugares y casi no se lee.
+private const val STYLE = "https://tiles.openfreemap.org/styles/liberty"
+private const val LABEL_COLOR = 0xFF1C1C1E.toInt()
+private const val HALO_COLOR = 0xFFFFFFFF.toInt()
 private val LIMA = LatLng(-12.0464, -77.0428)
+
+/**
+ * El estilo trae los nombres en inglés ("Ricardo Palma Avenue"). Aquí se cambian por el nombre
+ * local de cada calle y lugar, que es como se conocen. Las capas sin nombre (números de ruta) no se tocan.
+ */
+private fun useLocalNames(style: Style) {
+    val localName = Expression.coalesce(Expression.get("name:es"), Expression.get("name"), Expression.get("name:latin"))
+    for (layer in style.layers) {
+        if (layer !is SymbolLayer) continue
+        runCatching {
+            val current = layer.textField.expression?.toString() ?: layer.textField.value?.toString() ?: return@runCatching
+            if ("name" in current && "ref" !in current) layer.setProperties(PropertyFactory.textField(localName))
+        }
+    }
+}
 
 /** MapView de MapLibre atado al ciclo de vida de la pantalla. */
 @SuppressLint("ClickableViewAccessibility")
@@ -119,15 +137,14 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier) {
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
     val accent = colors.accent.toArgb()
-    val labelColor = colors.label.toArgb()
-    val haloColor = colors.surface.toArgb()
-    val styleUrl = if (colors.isDark) STYLE_DARK else STYLE_LIGHT
+    val styleUrl = STYLE
 
     DisposableEffect(mapView, styleUrl) {
         mapView.getMapAsync { loaded ->
             loaded.uiSettings.isRotateGesturesEnabled = false
             loaded.uiSettings.isTiltGesturesEnabled = false
             loaded.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
+                useLocalNames(loadedStyle)
                 loadedStyle.addSource(GeoJsonSource(SOURCE))
                 loadedStyle.addLayer(
                     CircleLayer("gastos-circulos", SOURCE).withProperties(
@@ -143,8 +160,8 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier) {
                         PropertyFactory.textField(Expression.get("label")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
                         PropertyFactory.textSize(12f),
-                        PropertyFactory.textColor(labelColor),
-                        PropertyFactory.textHaloColor(haloColor),
+                        PropertyFactory.textColor(LABEL_COLOR),
+                        PropertyFactory.textHaloColor(HALO_COLOR),
                         PropertyFactory.textHaloWidth(1.6f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
@@ -199,15 +216,15 @@ fun MapPointPicker(initial: GeoPoint?, onPick: (GeoPoint) -> Unit, onDismiss: ()
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val mapView = rememberMapView()
         var map by remember { mutableStateOf<MapLibreMap?>(null) }
-        val styleUrl = if (colors.isDark) STYLE_DARK else STYLE_LIGHT
+        val styleUrl = STYLE
 
         DisposableEffect(mapView) {
             mapView.getMapAsync { loaded ->
                 loaded.uiSettings.isRotateGesturesEnabled = false
                 loaded.uiSettings.isTiltGesturesEnabled = false
                 val start = initial?.let { LatLng(it.latitude, it.longitude) } ?: LIMA
-                loaded.moveCamera(CameraUpdateFactory.newLatLngZoom(start, if (initial != null) 15.0 else 11.0))
-                loaded.setStyle(Style.Builder().fromUri(styleUrl))
+                loaded.moveCamera(CameraUpdateFactory.newLatLngZoom(start, if (initial != null) 16.5 else 11.0))
+                loaded.setStyle(Style.Builder().fromUri(styleUrl)) { useLocalNames(it) }
                 map = loaded
             }
             onDispose { }

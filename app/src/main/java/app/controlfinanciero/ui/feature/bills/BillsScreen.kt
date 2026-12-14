@@ -91,6 +91,12 @@ fun billStatusText(status: BillStatus): String {
     }
 }
 
+/** " · tu parte de S/ 85.00 entre 3" cuando el pago se reparte; vacío si no. */
+fun billShareText(bill: BillEntity): String {
+    val total = bill.amountCents ?: return ""
+    return if (bill.sharedAmong > 1) " · tu parte de ${Money.format(total)} entre ${bill.sharedAmong}" else ""
+}
+
 @Composable
 fun BillBadge(status: BillStatus) {
     val colors = Ui.colors
@@ -133,9 +139,9 @@ fun BillsScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
                     state.bills.forEachIndexed { index, status ->
                         ListRow(
                             title = status.bill.name,
-                            subtitle = billStatusText(status),
+                            subtitle = billStatusText(status) + billShareText(status.bill),
                             leading = { BillBadge(status) },
-                            trailing = status.bill.amountCents?.let { cents -> { Text(Money.format(cents), style = Type.money, color = colors.label) } },
+                            trailing = Bills.share(status.bill)?.let { cents -> { Text(Money.format(cents), style = Type.money, color = colors.label) } },
                             showChevron = true,
                             divider = index < state.bills.lastIndex,
                             onClick = { editing = status.bill },
@@ -143,7 +149,14 @@ fun BillsScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
                         if (!status.paid) {
                             // Abre el registro del gasto ya llenado; al guardarlo el pago queda marcado.
                             TextAction("Registrar el pago de ${status.bill.name}") {
-                                onEdit(EditorRequest(amountCents = status.bill.amountCents, merchant = status.bill.name, categoryId = status.bill.categoryId))
+                                onEdit(
+                                    EditorRequest(
+                                        amountCents = status.bill.amountCents,
+                                        merchant = status.bill.name,
+                                        categoryId = status.bill.categoryId,
+                                        splitAmong = status.bill.sharedAmong,
+                                    ),
+                                )
                             }
                         }
                     }
@@ -173,15 +186,24 @@ private fun BillSheet(
     var day by remember { mutableStateOf(if (isNew) "" else initial.dueDay.toString()) }
     var categoryId by remember { mutableStateOf(initial.categoryId) }
     var paid by remember { mutableStateOf(initial.paidMonth == month) }
+    var among by remember { mutableStateOf(if (initial.sharedAmong > 1) initial.sharedAmong.toString() else "") }
 
     val dueDay = day.toIntOrNull()?.takeIf { it in 1..31 }
     val cents = if (amount.isBlank()) null else Money.parse(amount)
+    val sharedAmong = among.toIntOrNull()?.coerceIn(1, 20) ?: 1
     val valid = name.isNotBlank() && dueDay != null && (amount.isBlank() || (cents != null && cents > 0))
 
     AppSheet(onDismiss = onDismiss, title = if (isNew) "Nuevo pago fijo" else "Editar pago fijo") { close ->
         AppTextField(name, { name = it.take(30) }, "Nombre (por ejemplo: Claro, MiFibra)")
         Spacer(Modifier.height(Spacing.sm))
-        AppTextField(amount, { amount = it }, "Monto (opcional)", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
+        AppTextField(amount, { amount = it }, "Monto total (opcional)", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
+        Spacer(Modifier.height(Spacing.sm))
+        AppTextField(among, { among = it.filter(Char::isDigit).take(2) }, "Entre cuántas personas se paga (opcional)", keyboardType = KeyboardType.Number)
+        Footnote(
+            if (sharedAmong > 1 && cents != null && cents > 0) "Tu parte: ${Money.format(Bills.share(cents, sharedAmong))} de ${Money.format(cents)}. Lo demás queda como plata que te deben."
+            else "Déjalo vacío si lo pagas solo tú. Si lo comparten 3, pon 3 y el monto total.",
+            Modifier.padding(bottom = Spacing.xs),
+        )
         Spacer(Modifier.height(Spacing.sm))
         AppTextField(day, { day = it.filter(Char::isDigit).take(2) }, "Día del mes en que vence", keyboardType = KeyboardType.Number)
         Footnote("Del 1 al 31. Si vence a fin de mes, pon 31.", Modifier.padding(bottom = Spacing.xs))
@@ -199,6 +221,7 @@ private fun BillSheet(
                     amountCents = cents,
                     dueDay = dueDay ?: 1,
                     categoryId = categoryId,
+                    sharedAmong = sharedAmong,
                     paidMonth = if (paid) month else initial.paidMonth?.takeIf { it != month },
                 ),
             )

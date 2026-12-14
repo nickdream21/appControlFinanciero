@@ -32,7 +32,7 @@ import javax.crypto.spec.GCMParameterSpec
         TripEntity::class,
         BillEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -47,42 +47,13 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun billDao(): BillDao
 
     companion object {
-        /** Versión 2: ubicación de los movimientos, zonas y viajes. */
-        val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `latitude` REAL")
-                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `longitude` REAL")
-                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `placeId` INTEGER")
-                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `tripExcluded` INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `places` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
-                        "`city` TEXT, `region` TEXT, `country` TEXT, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL)",
-                )
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `trips` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
-                        "`startEpochDay` INTEGER NOT NULL, `endEpochDay` INTEGER NOT NULL, `edited` INTEGER NOT NULL DEFAULT 0, " +
-                        "`dismissed` INTEGER NOT NULL DEFAULT 0)",
-                )
-            }
-        }
+        val MIGRATION_1_2 = migration(1, 2)
+        val MIGRATION_2_3 = migration(2, 3)
+        val MIGRATION_3_4 = migration(3, 4)
 
-        /** Versión 3: pagos fijos de cada mes. */
-        val MIGRATION_2_3 = object : Migration(2, 3) {
+        private fun migration(from: Int, to: Int) = object : Migration(from, to) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `bills` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
-                        "`amountCents` INTEGER, `dueDay` INTEGER NOT NULL, `categoryId` INTEGER, `paidMonth` TEXT)",
-                )
-                // Medio de cada movimiento. Lo ya capturado se completa con la app de origen y el texto del aviso.
-                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `channel` TEXT")
-                db.execSQL(
-                    "UPDATE `transactions` SET `channel` = (SELECT `label` FROM `capture_sources` WHERE `key` = `transactions`.`sourceKey`) " +
-                        "WHERE `sourceKey` IS NOT NULL AND `sourceKey` NOT IN ('sms', 'compartido')",
-                )
-                db.execSQL(
-                    "UPDATE `transactions` SET `channel` = 'Plin' WHERE `rawNotificationId` IN " +
-                        "(SELECT `id` FROM `raw_notifications` WHERE lower(`text`) LIKE '%plin%')",
-                )
+                MigrationSql.steps.getValue(from).forEach(db::execSQL)
             }
         }
 
@@ -91,7 +62,7 @@ abstract class AppDatabase : RoomDatabase() {
             val passphrase = DatabaseKey(context).passphrase()
             return Room.databaseBuilder(context, AppDatabase::class.java, "finanzas.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

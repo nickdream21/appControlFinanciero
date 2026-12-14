@@ -77,7 +77,10 @@ object Advisor {
     private fun MutableList<Advice>.bills(input: AdviceInput, parents: Map<Long, Long>) {
         for (status in Bills.statuses(input.bills, input.txs, parents, input.today, input.zone)) {
             if (status.paid || status.daysLeft > 3) continue
-            val amount = status.bill.amountCents?.let { " Son ${Money.format(it)}." }.orEmpty()
+            val amount = status.bill.amountCents?.let { total ->
+                if (status.bill.sharedAmong > 1) " Son ${Money.format(total)}; tu parte es ${Money.format(Bills.share(total, status.bill.sharedAmong))}."
+                else " Son ${Money.format(total)}."
+            }.orEmpty()
             val day = status.due.dayOfMonth
             val (priority, title) = when {
                 status.daysLeft < 0 -> 100 to "Paga ${status.bill.name}: venció el $day"
@@ -316,7 +319,7 @@ object Advisor {
             }
         }
         val fixed = Recurring.detect(input.txs, input.today, input.zone).sumOf { it.cents } +
-            input.bills.sumOf { it.amountCents ?: 0L }
+            input.bills.sumOf { Bills.share(it) ?: 0L }
         val income = averageIncome(input)
         if (fixed > 0 && income > 0 && fixed * 100 >= income * 50) {
             add(

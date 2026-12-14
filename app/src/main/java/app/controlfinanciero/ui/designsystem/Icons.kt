@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Redeem
@@ -72,6 +73,7 @@ object AppIcons {
         AccountType.BANK -> Icons.Rounded.AccountBalance
         AccountType.WALLET -> Icons.Rounded.AccountBalanceWallet
         AccountType.CREDIT_CARD -> Icons.Rounded.CreditCard
+        AccountType.PERSON -> Icons.Rounded.Person
     }
 
     fun accountTypeLabel(type: AccountType): String = when (type) {
@@ -79,5 +81,6 @@ object AppIcons {
         AccountType.BANK -> "Cuenta bancaria"
         AccountType.WALLET -> "Billetera digital"
         AccountType.CREDIT_CARD -> "Tarjeta de crédito"
+        AccountType.PERSON -> "Persona (me debe o le debo)"
     }
 }

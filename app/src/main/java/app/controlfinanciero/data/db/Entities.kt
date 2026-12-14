@@ -6,7 +6,16 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
-enum class AccountType { CASH, BANK, WALLET, CREDIT_CARD }
+/**
+ * PERSON no es plata propia: lleva lo que alguien te debe (saldo positivo) o lo que tú le debes
+ * (saldo negativo). No entra en el disponible.
+ */
+enum class AccountType {
+    CASH, BANK, WALLET, CREDIT_CARD, PERSON;
+
+    /** Plata propia disponible: efectivo, cuentas y billeteras. */
+    val holdsMoney: Boolean get() = this == CASH || this == BANK || this == WALLET
+}
 enum class CategoryKind { EXPENSE, INCOME }
 enum class TxType { EXPENSE, INCOME, TRANSFER }
 enum class TxSource { MANUAL, NOTIFICATION, SMS, INSTALLMENT }
@@ -199,4 +208,6 @@ data class BillEntity(
     val categoryId: Long? = null,
     /** Mes ("2026-12") que el usuario marcó a mano como pagado. */
     val paidMonth: String? = null,
+    /** Entre cuántas personas se reparte (1: solo tú). El monto es el total que se cobra. */
+    @ColumnInfo(defaultValue = "1") val sharedAmong: Int = 1,
 )

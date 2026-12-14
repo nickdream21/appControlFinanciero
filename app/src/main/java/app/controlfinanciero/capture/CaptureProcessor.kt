@@ -165,7 +165,7 @@ class CaptureProcessor @Inject constructor(
         } else {
             dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id } }
                 ?: accounts.firstOrNull { it.type == AccountType.BANK }?.id
-                ?: accounts.firstOrNull { it.type != AccountType.CREDIT_CARD }?.id
+                ?: accounts.firstOrNull { it.type.holdsMoney }?.id
                 ?: accounts.firstOrNull()?.id
                 ?: return null
         }
@@ -217,7 +217,7 @@ class CaptureProcessor @Inject constructor(
      * dos; el segundo aviso completa el primero en vez de duplicarlo.
      */
     private suspend fun materializeOwnTransfer(raw: RawNotificationEntity, parsed: ParsedMovement): String? {
-        val accounts = accountDao.getAll().filter { !it.archived && it.type != AccountType.CREDIT_CARD }
+        val accounts = accountDao.getAll().filter { !it.archived && it.type.holdsMoney }
         val known = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id } }
         val incoming = parsed.type == TxType.INCOME
         val window = MovementParser.CROSS_SOURCE_WINDOW
@@ -264,9 +264,9 @@ class CaptureProcessor @Inject constructor(
     private suspend fun materializeCardPayment(raw: RawNotificationEntity, parsed: ParsedMovement): String? {
         val accounts = accountDao.getAll().filter { !it.archived }
         val card = accounts.firstOrNull { it.type == AccountType.CREDIT_CARD }
-        val from = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id && it.type != AccountType.CREDIT_CARD } }
+        val from = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id && it.type.holdsMoney } }
             ?: accounts.firstOrNull { it.type == AccountType.BANK }?.id
-            ?: accounts.firstOrNull { it.type != AccountType.CREDIT_CARD }?.id
+            ?: accounts.firstOrNull { it.type.holdsMoney }?.id
         if (card == null || from == null) {
             dao.updateRaw(raw.id, RawStatus.IGNORED, null)
             return null

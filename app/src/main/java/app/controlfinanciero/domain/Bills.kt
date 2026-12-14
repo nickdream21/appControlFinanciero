@@ -30,6 +30,12 @@ object Bills {
     /** Un día mayor que los del mes (31 en febrero) cae en el último día. */
     fun dueDate(bill: BillEntity, month: YearMonth): LocalDate = month.atDay(bill.dueDay.coerceIn(1, month.lengthOfMonth()))
 
+    /** Lo que le toca al usuario de un pago que se reparte; los céntimos que sobran los pone quien paga. */
+    fun share(totalCents: Long, among: Int): Long = if (among <= 1) totalCents else totalCents / among
+
+    /** Parte del usuario en [bill], o null si no tiene monto fijo. */
+    fun share(bill: BillEntity): Long? = bill.amountCents?.let { share(it, bill.sharedAmong) }
+
     /** Pendientes primero, por fecha de vencimiento. */
     fun statuses(
         bills: List<BillEntity>,
@@ -57,7 +63,8 @@ object Bills {
         val sameCategory = bill.categoryId != null && tx.categoryId == bill.categoryId
         // Una subcategoría (Internet, Celular) es lo bastante específica; "Servicios" a secas no.
         if (sameCategory && bill.categoryId in parents) return true
-        return bill.amountCents != null && tx.amountCents == bill.amountCents &&
+        // Un pago repartido puede estar anotado por el total o solo por la parte propia.
+        return bill.amountCents != null && (tx.amountCents == bill.amountCents || tx.amountCents == share(bill)) &&
             (tx.categoryId == null || bill.categoryId == null || sameCategory)
     }
 

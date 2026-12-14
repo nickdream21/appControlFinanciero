@@ -141,7 +141,12 @@ fun AccountsScreen(onBack: () -> Unit, createCard: Boolean = false, viewModel: C
                 state.accounts.forEachIndexed { index, (account, balance) ->
                     ListRow(
                         title = account.name,
-                        subtitle = AppIcons.accountTypeLabel(account.type),
+                        subtitle = when {
+                            account.type != AccountType.PERSON -> AppIcons.accountTypeLabel(account.type)
+                            balance > 0 -> "Te debe"
+                            balance < 0 -> "Le debes"
+                            else -> "Sin deudas entre ustedes"
+                        },
                         leading = { IconBadge(AppIcons.account(account.type), Color(account.color)) },
                         trailing = {
                             Text(
@@ -156,7 +161,7 @@ fun AccountsScreen(onBack: () -> Unit, createCard: Boolean = false, viewModel: C
                     )
                 }
             }
-            Footnote("En las tarjetas de crédito el saldo negativo es lo que debes.")
+            Footnote("En las tarjetas de crédito el saldo negativo es lo que debes. Una cuenta de tipo Persona lleva lo que alguien te debe (positivo) o lo que le debes (negativo); no cuenta en tu disponible.")
         }
         if (state.archivedAccounts.isNotEmpty()) {
             item(key = "archived-header") { SectionHeader("Archivadas") }
@@ -230,6 +235,7 @@ private fun AccountSheet(
             onValueChange = { balance = it },
             label = when {
                 isCard -> "Deuda de hoy"
+                type == AccountType.PERSON -> "Cuánto te debe hoy (con - si tú le debes)"
                 isNew -> "Saldo de hoy"
                 else -> "Saldo real de hoy"
             },
@@ -239,6 +245,7 @@ private fun AccountSheet(
         if (!isNew) {
             Footnote(
                 if (isCard) "Si no coincide con lo que dice tu banco, escribe la deuda real y se cuadra."
+                else if (type == AccountType.PERSON) "Para anotar que te pagó o que le pagaste, registra una transferencia entre esta persona y tu cuenta."
                 else "Si no coincide con lo que dice tu banco o billetera, escribe el saldo real y se cuadra. No crea ingresos ni gastos.",
                 Modifier.padding(bottom = Spacing.xs),
             )

@@ -5,6 +5,7 @@ import app.controlfinanciero.capture.StatementItem
 import app.controlfinanciero.core.Dates
 import app.controlfinanciero.core.normalizedKey
 import app.controlfinanciero.data.db.AccountEntity
+import app.controlfinanciero.data.db.AccountType
 import app.controlfinanciero.data.db.AppDatabase
 import app.controlfinanciero.data.db.BudgetEntity
 import app.controlfinanciero.data.db.BillEntity
@@ -89,6 +90,13 @@ class FinanceRepository @Inject constructor(
 
     suspend fun saveAccount(account: AccountEntity) {
         accountDao.upsert(account)
+    }
+
+    /** Cuenta donde se anota lo que otras personas le deben al usuario; se crea la primera vez. */
+    suspend fun receivableAccountId(): Long = db.withTransaction {
+        val all = accountDao.getAll()
+        all.firstOrNull { it.type == AccountType.PERSON && !it.archived }?.id
+            ?: accountDao.upsert(AccountEntity(name = "Me deben", type = AccountType.PERSON, color = 0xFFFF9F0A, sortOrder = all.size))
     }
 
     /** Borra la cuenta si no tiene movimientos; si los tiene, la archiva para conservar el historial. */

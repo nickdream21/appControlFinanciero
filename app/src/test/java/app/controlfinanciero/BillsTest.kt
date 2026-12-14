@@ -92,4 +92,15 @@ class BillsTest {
         val summary = Ledger.monthSummary(txs, YearMonth.of(2026, 12), TxType.EXPENSE, zone, parents)
         assertEquals(mapOf<Long?, Long>(services.id to 10_000L), summary.byCategory)
     }
+
+    @Test
+    fun `un pago repartido entre tres cuenta solo la parte propia`() {
+        val tv = BillEntity(id = 9, name = "TeleStream", amountCents = 8_500, dueDay = 14, sharedAmong = 3)
+        assertEquals(2_833L, Bills.share(tv))
+        assertEquals(8_500L, Bills.share(8_500, 1))
+        // Se marca pagado tanto si se anotó el cobro completo como solo la parte propia.
+        assertTrue(status(tv, expense(14, 8_500)).paid)
+        assertTrue(status(tv, expense(14, 2_833)).paid)
+        assertFalse(status(tv, expense(14, 2_900)).paid)
+    }
 }
