@@ -30,7 +30,7 @@ data class FreedomSummary(
 )
 
 /**
- * "Libre para gastar": lo disponible menos lo que ya tiene dueño. Se resta lo que se debe a otras
+ * "Libre para gastar": lo disponible menos lo que ya tiene dueño. Se resta lo apartado, lo que se debe a otras
  * personas, los pagos fijos que faltan este mes (y los que vencen antes del próximo ingreso) y lo
  * que toca pagar de cada tarjeta antes de ese ingreso. Lógica pura.
  */
@@ -55,6 +55,11 @@ object Freedom {
         val until = income ?: month.plusMonths(1).atDay(1)
 
         val lines = mutableListOf<FreedomLine>()
+        for (account in active.filter { it.type.holdsMoney && it.reservedCents > 0 }) {
+            // No se puede apartar más de lo que la cuenta tiene.
+            val reserved = account.reservedCents.coerceAtMost((balances[account.id] ?: 0L).coerceAtLeast(0))
+            if (reserved > 0) lines += FreedomLine("Apartado en ${account.name}", reserved)
+        }
         for (person in active.filter { it.type == AccountType.PERSON }) {
             val balance = balances[person.id] ?: 0L
             if (balance < 0) lines += FreedomLine("Le debes a ${person.name}", -balance)

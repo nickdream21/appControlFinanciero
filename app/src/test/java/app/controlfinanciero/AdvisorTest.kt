@@ -68,27 +68,38 @@ class AdvisorTest {
     }
 
     @Test
-    fun `consumos sin facturar de la tarjeta se pueden abonar`() {
+    fun `sin estado pendiente la tarjeta dice cuanto toca en el proximo pago`() {
         val list = advise(txs = listOf(tx(today.minusDays(1), 4_841, account = 2)), accounts = listOf(bank, card))
-        val advice = list.titled("Abona")
+        val advice = list.titled("te toca pagar")
         assertNotNull(advice)
-        assertTrue(advice!!.title.contains("48.41"))
+        // Cierra el 24 de diciembre y vence el 20 de enero.
+        assertTrue(advice!!.title, advice.title.contains("48.41") && advice.title.contains("20 ene"))
         assertEquals(AdviceKind.PAY, advice.kind)
+        assertNull(list.titled("Abona"))
     }
 
     @Test
-    fun `abono de mas no deja consejo de abonar`() {
+    fun `abono de mas no deja nada por pagar`() {
         val txs = listOf(
             tx(today.minusDays(1), 4_841, account = 2),
             TransactionEntity(amountCents = 5_000, type = TxType.TRANSFER, occurredAt = at(today), accountId = 1, toAccountId = 2),
         )
-        assertNull(advise(txs = txs, accounts = listOf(bank, card)).titled("Abona"))
+        assertNull(advise(txs = txs, accounts = listOf(bank, card)).titled("te toca pagar"))
     }
 
     @Test
     fun `uso alto de la linea de credito`() {
         val list = advise(txs = listOf(tx(today.minusDays(2), 250_000, account = 2)), accounts = listOf(bank, card))
         assertNotNull(list.titled("62 % de la línea"))
+    }
+
+    @Test
+    fun `las cuotas futuras no cuentan como linea usada`() {
+        // S/ 1,000 ya cargados y S/ 3,100 en cuotas de los próximos meses: usado el 25 %, no el 102 %.
+        val txs = listOf(tx(today.minusDays(2), 100_000, account = 2), tx(today.plusMonths(1), 155_000, account = 2), tx(today.plusMonths(2), 155_000, account = 2))
+        val list = advise(txs = txs, accounts = listOf(bank, card))
+        assertNull(list.titled("% de la línea"))
+        assertTrue(list.titled("te toca pagar")!!.detail.contains("3,100.00"))
     }
 
     @Test

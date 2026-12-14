@@ -56,6 +56,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.controlfinanciero.capture.CaptureRepository
+import app.controlfinanciero.domain.People
 import app.controlfinanciero.core.Dates
 import app.controlfinanciero.core.Money
 import app.controlfinanciero.data.FinanceRepository
@@ -148,8 +149,8 @@ data class EditorState(
     val pointIsAuto: Boolean = false,
     /** Entre cuántas personas se reparte el gasto; con 1 es todo del usuario. */
     val splitAmong: Int = 1,
-    /** Persona que queda debiendo la parte de los demás; null usa la cuenta "Me deben". */
-    val splitAccountId: Long? = null,
+    /** Personas que quedan debiendo una parte cada una; las partes sin nombre van a "Me deben". */
+    val splitPeople: List<Long> = emptyList(),
     val autoLocation: Boolean = false,
     val locating: Boolean = false,
     val saving: Boolean = false,
@@ -276,8 +277,19 @@ class EditorViewModel @Inject constructor(
         else it.copy(date = date)
     }
     fun setPoint(point: GeoPoint?) = _state.update { it.copy(point = point, placeName = null, locationCleared = point == null, pointIsAuto = false) }
-    fun setSplit(among: Int) = _state.update { it.copy(splitAmong = among.coerceIn(1, 20)) }
-    fun setSplitAccount(id: Long) = _state.update { it.copy(splitAccountId = id) }
+    fun setSplit(among: Int) = _state.update {
+        val count = among.coerceIn(1, 20)
+        it.copy(splitAmong = count, splitPeople = it.splitPeople.take(count - 1))
+    }
+
+    /** Marca o desmarca a una persona; no se pueden elegir más que las otras partes del reparto. */
+    fun toggleSplitPerson(id: Long) = _state.update {
+        when {
+            id in it.splitPeople -> it.copy(splitPeople = it.splitPeople - id)
+            it.splitPeople.size < it.splitAmong - 1 -> it.copy(splitPeople = it.splitPeople + id)
+            else -> it
+        }
+    }
     fun setTripExcluded(excluded: Boolean) = _state.update { it.copy(tripExcluded = excluded) }
 
     fun useCurrentLocation() = locate(auto = false)
@@ -387,17 +399,25 @@ class EditorViewModel @Inject constructor(
             if (split && txId != null) {
                 // Lo que pusiste por los demás no es gasto tuyo: sale de la cuenta y queda como plata que te deben.
                 val what = merchant ?: s.categories.firstOrNull { it.id == s.categoryId }?.name ?: "gasto compartido"
-                repository.saveTransaction(
-                    TransactionEntity(
-                        amountCents = s.amountCents - amount,
-                        type = TxType.TRANSFER,
-                        occurredAt = occurredAt,
-                        accountId = accountId,
-                        toAccountId = s.splitAccountId ?: repository.receivableAccountId(),
-                        merchant = "Parte de los demás: $what".take(60),
-                        source = TxSource.MANUAL,
-                    ),
-                )
+                // Una parte a cada persona elegida; lo que quede sin nombre va junto a "Me deben".
+                val parts = People.split(s.amountCents - amount, s.splitAmong - 1)
+                val named = s.splitPeople.take(parts.size)
+                val owed = named.mapIndexed { index, personId -> personId to parts[index] }.toMutableList()
+                val unnamed = parts.drop(named.size).sum()
+                if (unnamed > 0) owed += repository.receivableAccountId() to unnamed
+                for ((personId, cents) in owed) {
+                    repository.saveTransaction(
+                        TransactionEntity(
+                            amountCents = cents,
+                            type = TxType.TRANSFER,
+                            occurredAt = occurredAt,
+                            accountId = accountId,
+                            toAccountId = personId,
+                            merchant = (if (unnamed > 0 && personId == owed.last().first) "Parte de los demás: $what" else "Su parte: $what").take(60),
+                            source = TxSource.MANUAL,
+                        ),
+                    )
+                }
             }
             val rawId = request?.rawId
             if (rawId != null) {
@@ -552,12 +572,22 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                     trailing = {
                         Stepper(value = state.splitAmong, max = 20, what = "personas", onChange = viewModel::setSplit)
                     },
-                    divider = (state.splitAmong > 1 && state.people.size > 1) || state.canUseInstallments || state.trip != null,
+                    divider = (state.splitAmong > 1 && state.people.isNotEmpty()) || state.canUseInstallments || state.trip != null,
                 )
-                if (state.splitAmong > 1 && state.people.size > 1) {
+                if (state.splitAmong > 1 && state.people.isNotEmpty()) {
                     Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)) {
-                        Text("Quién te debe lo demás", style = Type.footnote, color = colors.secondaryLabel, modifier = Modifier.padding(bottom = Spacing.sm))
-                        AccountChips(state.people, state.splitAccountId ?: state.people.first().id, viewModel::setSplitAccount)
+                        val each = People.split(state.amountCents - state.shareCents, state.splitAmong - 1).firstOrNull() ?: 0L
+                        Text(
+                            text = "Con quiénes (${Money.format(each)} cada uno). Lo que no marques queda en \"Me deben\".",
+                            style = Type.footnote,
+                            color = colors.secondaryLabel,
+                            modifier = Modifier.padding(bottom = Spacing.sm),
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            state.people.forEach { person ->
+                                Chip(person.name, selected = person.id in state.splitPeople) { viewModel.toggleSplitPerson(person.id) }
+                            }
+                        }
                     }
                 }
             }

@@ -96,8 +96,28 @@ class FinanceRepository @Inject constructor(
     /** Cuenta donde se anota lo que otras personas le deben al usuario; se crea la primera vez. */
     suspend fun receivableAccountId(): Long = db.withTransaction {
         val all = accountDao.getAll()
-        all.firstOrNull { it.type == AccountType.PERSON && !it.archived }?.id
-            ?: accountDao.upsert(AccountEntity(name = "Me deben", type = AccountType.PERSON, color = 0xFFFF9F0A, sortOrder = all.size))
+        val people = all.filter { it.type == AccountType.PERSON && !it.archived }
+        // La cuenta general si existe; si solo hay una persona, es a quien se le anota.
+        (people.firstOrNull { it.name.equals(RECEIVABLE, ignoreCase = true) } ?: people.singleOrNull())?.id
+            ?: accountDao.upsert(AccountEntity(name = RECEIVABLE, type = AccountType.PERSON, color = 0xFFFF9F0A, sortOrder = all.size))
+    }
+
+    /**
+     * "Ya me pagó" / "Ya le pagué": mueve [cents] entre la persona y [moneyAccountId]. Con
+     * [theyPaid] la plata entra a la cuenta del usuario; si no, sale de ella.
+     */
+    suspend fun settleDebt(person: AccountEntity, moneyAccountId: Long, cents: Long, theyPaid: Boolean) {
+        if (cents <= 0) return
+        saveTransaction(
+            TransactionEntity(
+                amountCents = cents,
+                type = TxType.TRANSFER,
+                occurredAt = System.currentTimeMillis(),
+                accountId = if (theyPaid) person.id else moneyAccountId,
+                toAccountId = if (theyPaid) moneyAccountId else person.id,
+                merchant = if (theyPaid) "Pago de ${person.name}" else "Pago a ${person.name}",
+            ),
+        )
     }
 
     /** Borra la cuenta si no tiene movimientos; si los tiene, la archiva para conservar el historial. */
@@ -295,6 +315,7 @@ class FinanceRepository @Inject constructor(
 
     companion object {
         const val ADJUSTMENT = "Ajuste de saldo"
+        const val RECEIVABLE = "Me deben"
     }
 
     // Avisos capturados

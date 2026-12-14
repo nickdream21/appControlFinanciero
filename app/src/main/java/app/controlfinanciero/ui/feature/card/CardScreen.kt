@@ -154,27 +154,57 @@ fun CardScreen(onAddCard: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel
         }
 
         item(key = "debt") {
+            // Tres cifras: lo que toca pagar ahora, lo que viene en cuotas y cuánta línea está usada.
+            val next = state.schedule.firstOrNull()
             GroupCard(Modifier.gutter()) {
                 Column(Modifier.padding(Spacing.xl)) {
-                    Text("Deuda total de ${card.name}", style = Type.subhead, color = colors.secondaryLabel)
-                    Text(Money.format(status.debtCents), style = Type.moneyHero, color = colors.label, maxLines = 1)
+                    Text(if (next != null) "Te toca pagar" else "Nada por pagar en ${card.name}", style = Type.subhead, color = colors.secondaryLabel)
+                    Text(Money.format(next?.second ?: 0L), style = Type.moneyHero, color = colors.label, maxLines = 1)
+                    if (next != null) {
+                        val days = ChronoUnit.DAYS.between(LocalDate.now(), next.first)
+                        Text(
+                            text = when {
+                                days < 0 -> "Venció el ${Dates.short(next.first)}"
+                                days == 0L -> "Vence hoy"
+                                else -> "Vence el ${Dates.short(next.first)} · en $days días"
+                            } + if (status.statementDueCents > 0) "" else " · sube si sigues comprando antes del cierre",
+                            style = Type.footnote,
+                            color = if (days <= 3 && status.statementDueCents > 0) colors.warning else colors.secondaryLabel,
+                        )
+                    }
+                    Spacer(Modifier.height(Spacing.lg))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.lg)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("En cuotas futuras", style = Type.footnote, color = colors.secondaryLabel)
+                            Text(Money.format(status.futureInstallmentsCents), style = Type.moneySmall, color = colors.label, maxLines = 1)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Deuda de hoy", style = Type.footnote, color = colors.secondaryLabel)
+                            Text(Money.format(status.debtCents), style = Type.moneySmall, color = colors.label, maxLines = 1)
+                        }
+                    }
                     val limit = card.creditLimitCents
                     val available = status.availableCents
                     if (limit != null && limit > 0 && available != null) {
                         Spacer(Modifier.height(Spacing.lg))
+                        // La línea usada es la deuda de hoy; las cuotas futuras solo restan de lo que queda para comprar.
                         ProgressTrack(
-                            fraction = (limit - available).toFloat() / limit,
-                            color = if (available < 0) colors.negative else colors.accent,
+                            fraction = status.debtCents.toFloat() / limit,
+                            color = if (status.debtCents * 2 >= limit) colors.warning else colors.accent,
                         )
                         Spacer(Modifier.height(Spacing.sm))
                         Row {
                             Text(
-                                text = "Disponible ${Money.format(available)}",
+                                text = "Línea usada ${status.debtCents * 100 / limit} % de ${Money.formatRounded(limit)}",
                                 style = Type.footnote,
-                                color = if (available < 0) colors.negative else colors.secondaryLabel,
+                                color = colors.secondaryLabel,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("Línea ${Money.formatRounded(limit)}", style = Type.footnote, color = colors.secondaryLabel)
+                            Text(
+                                text = "Para comprar ${Money.format(available.coerceAtLeast(0))}",
+                                style = Type.footnote,
+                                color = if (available <= 0) colors.negative else colors.secondaryLabel,
+                            )
                         }
                     }
                 }

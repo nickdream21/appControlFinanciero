@@ -55,6 +55,7 @@ import app.controlfinanciero.ui.feature.analytics.AnalyticsScreen
 import app.controlfinanciero.domain.AdviceTarget
 import app.controlfinanciero.ui.feature.advice.AdviceScreen
 import app.controlfinanciero.ui.feature.bills.BillsScreen
+import app.controlfinanciero.ui.feature.people.PeopleScreen
 import app.controlfinanciero.ui.feature.capture.CaptureScreen
 import app.controlfinanciero.ui.feature.capture.RulesScreen
 import app.controlfinanciero.ui.feature.capture.UnrecognizedScreen
@@ -94,6 +95,7 @@ import kotlinx.serialization.Serializable
 @Serializable object ImportRoute
 @Serializable object BillsRoute
 @Serializable object AdviceRoute
+@Serializable object PeopleRoute
 
 private data class Tab(val route: Any, val label: String, val icon: ImageVector)
 
@@ -167,6 +169,7 @@ fun AppRoot(destination: String?, onDestinationHandled: () -> Unit) {
                     onOpenSettings = { nav.navigate(SettingsRoute) },
                     onOpenBudgets = { nav.navigate(BudgetsRoute) },
                     onOpenBills = { nav.navigate(BillsRoute) },
+                    onOpenPeople = { nav.navigate(PeopleRoute) },
                     onOpenAdvice = { nav.navigate(AdviceRoute) },
                     onOpenAdviceTarget = openAdviceTarget,
                     onOpenTransactions = { nav.switchTab(TransactionsRoute) },
@@ -201,6 +204,7 @@ fun AppRoot(destination: String?, onDestinationHandled: () -> Unit) {
             composable<CategoriesRoute> { CategoriesScreen(onBack = nav::popBackStack) }
             composable<BudgetsRoute> { BudgetsScreen(onBack = nav::popBackStack) }
             composable<BillsRoute> { BillsScreen(onBack = nav::popBackStack, onEdit = openEditor) }
+            composable<PeopleRoute> { PeopleScreen(onBack = nav::popBackStack, onEdit = openEditor) }
             composable<AdviceRoute> { AdviceScreen(onBack = nav::popBackStack, onOpen = openAdviceTarget) }
             composable<InboxRoute> { InboxScreen(onBack = nav::popBackStack, onEdit = openEditor) }
             composable<CaptureRoute> {

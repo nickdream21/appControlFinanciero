@@ -37,6 +37,9 @@ import app.controlfinanciero.data.db.CategoryKind
 import app.controlfinanciero.domain.BillStatus
 import app.controlfinanciero.domain.Bills
 import app.controlfinanciero.domain.CategoryTree
+import app.controlfinanciero.domain.Upcoming
+import app.controlfinanciero.domain.UpcomingPayment
+import app.controlfinanciero.core.Dates
 import app.controlfinanciero.ui.designsystem.AppSheet
 import app.controlfinanciero.ui.designsystem.AppTextField
 import app.controlfinanciero.ui.designsystem.CategoryPicker
@@ -75,6 +78,8 @@ data class BillsState(
     val incomeCategories: List<CategoryEntity> = emptyList(),
     /** Cuentas donde puede entrar un ingreso fijo. */
     val accounts: List<AccountEntity> = emptyList(),
+    /** Pagos fijos, tarjeta y deudas con personas de los próximos 30 días, por fecha. */
+    val upcoming: List<UpcomingPayment> = emptyList(),
 )
 
 @HiltViewModel
@@ -91,6 +96,7 @@ class BillsViewModel @Inject constructor(private val repository: FinanceReposito
             categories = categories.filter { it.kind == CategoryKind.EXPENSE && !it.archived },
             incomeCategories = categories.filter { it.kind == CategoryKind.INCOME && !it.archived },
             accounts = accounts.filter { !it.archived && it.type.holdsMoney },
+            upcoming = Upcoming.within(accounts, txs, bills, CategoryTree.parents(categories), LocalDate.now(), System.currentTimeMillis()),
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BillsState())
 
@@ -193,6 +199,37 @@ fun BillsScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
                     }
                 }
                 Footnote("Se marcan como pagados solos cuando registras un gasto con ese nombre, esa subcategoría o ese monto exacto. Te aviso 3 días antes, el día anterior y el día que vencen.")
+            }
+        }
+
+        if (state.upcoming.isNotEmpty()) {
+            item(key = "upcoming-header") { SectionHeader("Lo que viene · 30 días") }
+            item(key = "upcoming") {
+                GroupCard(Modifier.gutter()) {
+                    state.upcoming.forEach { payment ->
+                        ListRow(
+                            title = payment.label,
+                            subtitle = when {
+                                payment.date == null -> payment.detail
+                                payment.overdue -> "${payment.detail} · venció el ${Dates.short(payment.date)}"
+                                else -> "${payment.detail} · ${Dates.dayLabel(payment.date)}"
+                            },
+                            trailing = {
+                                Text(
+                                    payment.cents?.let(Money::format) ?: "Sin monto",
+                                    style = Type.money,
+                                    color = if (payment.overdue) colors.negative else colors.label,
+                                )
+                            },
+                            divider = true,
+                        )
+                    }
+                    ListRow(
+                        title = "Total",
+                        trailing = { Text(Money.format(state.upcoming.sumOf { it.cents ?: 0L }), style = Type.money, color = colors.label) },
+                    )
+                }
+                Footnote("Pagos fijos sin pagar, lo que toca de la tarjeta y lo que debes a otras personas, en orden de fecha.")
             }
         }
 

@@ -15,6 +15,8 @@ import app.controlfinanciero.data.db.TxStatus
 import app.controlfinanciero.data.db.TxType
 import app.controlfinanciero.domain.Channels
 import app.controlfinanciero.domain.GeoPoint
+import app.controlfinanciero.domain.Ledger
+import app.controlfinanciero.domain.People
 import app.controlfinanciero.domain.OwnName
 import app.controlfinanciero.location.LocationProvider
 import app.controlfinanciero.location.PlaceResolver
@@ -191,6 +193,31 @@ class CaptureProcessor @Inject constructor(
                 }
                 dao.updateRaw(raw.id, RawStatus.DUPLICATE, first?.id)
                 return null
+            }
+        }
+
+        // Lo que manda alguien que te debe es el pago de su deuda, no un ingreso nuevo.
+        if (parsed.type == TxType.INCOME) {
+            val all = accountDao.getAll()
+            val debts = People.debts(all, Ledger.balances(all, txDao.getAll(), raw.postedAt))
+            People.debtorFor(parsed.party, debts)?.let { debtor ->
+                val txId = txDao.insert(
+                    TransactionEntity(
+                        amountCents = parsed.amountCents,
+                        type = TxType.TRANSFER,
+                        occurredAt = raw.postedAt,
+                        accountId = debtor.account.id,
+                        toAccountId = accountId,
+                        merchant = "Pago de ${debtor.account.name}",
+                        source = if (raw.kind == SourceKind.SMS) TxSource.SMS else TxSource.NOTIFICATION,
+                        status = TxStatus.PENDING,
+                        sourceKey = raw.sourceKey,
+                        channel = Channels.detect(raw.text, raw.sourceKey, dao.getSource(raw.sourceKey)?.label),
+                        rawNotificationId = raw.id,
+                    ),
+                )
+                dao.updateRaw(raw.id, RawStatus.PARSED, txId)
+                return "${debtor.account.name} te pagó lo que te debía"
             }
         }
 

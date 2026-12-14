@@ -55,7 +55,6 @@ import app.controlfinanciero.domain.Ledger
 import app.controlfinanciero.domain.Freedom
 import app.controlfinanciero.domain.FreedomSummary
 import app.controlfinanciero.ui.designsystem.AppSheet
-import app.controlfinanciero.ui.designsystem.RowDivider
 import app.controlfinanciero.domain.TripSummary
 import app.controlfinanciero.domain.Trips
 import app.controlfinanciero.domain.TxRow
@@ -88,6 +87,7 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.Job
@@ -195,6 +195,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenBudgets: () -> Unit,
     onOpenBills: () -> Unit,
+    onOpenPeople: () -> Unit,
     onOpenAdvice: () -> Unit,
     onOpenAdviceTarget: (AdviceTarget) -> Unit,
     onOpenTransactions: () -> Unit,
@@ -325,18 +326,22 @@ fun HomeScreen(
                         onClick = onOpenBills,
                     )
                     SummaryTile(
-                        label = "Presupuesto",
-                        value = if (state.budgetLimitCents > 0) "${state.budgetSpentCents * 100 / state.budgetLimitCents} % usado" else "Sin tope",
-                        detail = when {
-                            state.budgetLimitCents <= 0 -> "Define cuánto gastar"
-                            over -> "Te pasaste por ${Money.format(state.budgetSpentCents - state.budgetLimitCents)}"
-                            else -> "Quedan ${Money.format(state.budgetLimitCents - state.budgetSpentCents)}"
+                        label = "Deudas",
+                        value = when {
+                            state.iOweCents > 0 -> "Debes ${Money.format(state.iOweCents)}"
+                            state.owedToMeCents > 0 -> "Te deben ${Money.format(state.owedToMeCents)}"
+                            else -> "Sin deudas"
                         },
-                        icon = Icons.Rounded.DonutLarge,
-                        color = if (over) colors.negative else colors.positive,
-                        progress = if (state.budgetLimitCents > 0) state.budgetSpentCents.toFloat() / state.budgetLimitCents else null,
+                        detail = when {
+                            state.iOweCents > 0 && state.owedToMeCents > 0 -> "Y te deben ${Money.format(state.owedToMeCents)}"
+                            state.iOweCents > 0 -> "Ya descontado de lo libre"
+                            state.owedToMeCents > 0 -> "Cóbralo o márcalo pagado"
+                            else -> "Lo que prestas y te prestan"
+                        },
+                        icon = Icons.Rounded.Group,
+                        color = if (state.iOweCents > 0) colors.warning else colors.accent,
                         modifier = Modifier.weight(1f),
-                        onClick = onOpenBudgets,
+                        onClick = onOpenPeople,
                     )
                 }
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
@@ -364,6 +369,25 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f),
                         onClick = onOpenAccounts,
                     )
+                }
+                // El presupuesto solo ocupa lugar cuando hay topes definidos; se crean desde Ajustes.
+                if (state.budgetLimitCents > 0) {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        SummaryTile(
+                            label = "Presupuesto",
+                            value = if (state.budgetLimitCents > 0) "${state.budgetSpentCents * 100 / state.budgetLimitCents} % usado" else "Sin tope",
+                            detail = when {
+                                state.budgetLimitCents <= 0 -> "Define cuánto gastar"
+                                over -> "Te pasaste por ${Money.format(state.budgetSpentCents - state.budgetLimitCents)}"
+                                else -> "Quedan ${Money.format(state.budgetLimitCents - state.budgetSpentCents)}"
+                            },
+                            icon = Icons.Rounded.DonutLarge,
+                            color = if (over) colors.negative else colors.positive,
+                            progress = if (state.budgetLimitCents > 0) state.budgetSpentCents.toFloat() / state.budgetLimitCents else null,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenBudgets,
+                        )
+                    }
                 }
             }
         }

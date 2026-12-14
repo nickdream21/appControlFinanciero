@@ -152,6 +152,7 @@ fun AccountsScreen(
                     ListRow(
                         title = account.name,
                         subtitle = when {
+                            account.reservedCents > 0 -> "${AppIcons.accountTypeLabel(account.type)} · ${Money.format(account.reservedCents)} apartados"
                             account.type != AccountType.PERSON -> AppIcons.accountTypeLabel(account.type)
                             balance > 0 -> "Te debe"
                             balance < 0 -> "Le debes"
@@ -298,6 +299,7 @@ private fun AccountSheet(
         mutableStateOf(if (cents == 0L) "" else (if (cents < 0) "-" else "") + plainAmount(kotlin.math.abs(cents)))
     }
     var limit by remember { mutableStateOf(initial.creditLimitCents?.let(::plainAmount).orEmpty()) }
+    var reserved by remember { mutableStateOf(initial.reservedCents.takeIf { it > 0 }?.let(::plainAmount).orEmpty()) }
     var closingDay by remember { mutableStateOf(initial.closingDay?.toString().orEmpty()) }
     var dueDay by remember { mutableStateOf(initial.dueDay?.toString().orEmpty()) }
 
@@ -334,6 +336,11 @@ private fun AccountSheet(
                 Modifier.padding(bottom = Spacing.xs),
             )
         }
+        if (type.holdsMoney) {
+            Spacer(Modifier.height(Spacing.sm))
+            AppTextField(reserved, { reserved = it }, "Plata apartada (opcional)", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
+            Footnote("Lo que hay en esta cuenta pero no es para gastar: una alcancía, un ahorro o plata de otra persona. Se resta de lo libre.", Modifier.padding(bottom = Spacing.xs))
+        }
         if (isCard) {
             Spacer(Modifier.height(Spacing.sm))
             AppTextField(limit, { limit = it }, "Línea de crédito (opcional)", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
@@ -359,6 +366,7 @@ private fun AccountSheet(
                 color = color,
                 initialBalanceCents = if (ask) initial.initialBalanceCents else Ledger.initialToMatch(initial.initialBalanceCents, shown, real),
                 creditLimitCents = if (isCard) Money.parse(limit) else null,
+                reservedCents = if (type.holdsMoney) Money.parse(reserved)?.coerceAtLeast(0) ?: 0L else 0L,
                 closingDay = if (isCard) closing else null,
                 dueDay = if (isCard) due else null,
             )

@@ -130,20 +130,25 @@ object Advisor {
                     ),
                 )
             }
-            val unbilled = status.debtCents - status.statementDueCents
-            if (unbilled > 0) {
+            val schedule = CreditCard.paymentSchedule(card, input.txs, input.today, input.now, zone = input.zone)
+            // Sin estado de cuenta pendiente, lo útil es saber cuánto toca en el próximo pago
+            // (no el total de la deuda, que incluye cuotas que aún no se cobran).
+            val upcoming = schedule.firstOrNull()
+            if (status.statementDueCents <= 0 && upcoming != null) {
                 add(
                     Advice(
                         AdviceKind.PAY, 42,
-                        "Abona ${Money.format(unbilled)} a ${card.name} para quedar en cero",
-                        "Son tus consumos aún sin facturar. Si los abonas ahora, como sueles hacer, el próximo estado de cuenta llega sin deuda.",
+                        "${card.name}: te toca pagar ${Money.format(upcoming.second)} el ${Dates.short(upcoming.first)}",
+                        "Es lo consumido en este periodo, con lo registrado hasta hoy." +
+                            (if (status.futureInstallmentsCents > 0) " Aparte tienes ${Money.format(status.futureInstallmentsCents)} en cuotas que se cobran en los meses siguientes." else ""),
                         AdviceTarget.CARD,
                     ),
                 )
             }
             val limit = card.creditLimitCents ?: 0L
             if (limit > 0) {
-                val used = (status.debtCents + status.futureInstallmentsCents) * 100 / limit
+                // Sobre la deuda de hoy: las cuotas futuras aún no ocupan saldo en el estado de cuenta.
+                val used = status.debtCents * 100 / limit
                 if (used >= 30) {
                     add(
                         Advice(
@@ -158,7 +163,7 @@ object Advisor {
             }
             // Lo que toca pagar en el próximo vencimiento frente a lo que suele entrar.
             val income = averageIncome(input)
-            val next = CreditCard.paymentSchedule(card, input.txs, input.today, input.now, zone = input.zone).firstOrNull()
+            val next = schedule.firstOrNull()
             if (income > 0 && next != null && next.second * 100 >= income * 40) {
                 add(
                     Advice(

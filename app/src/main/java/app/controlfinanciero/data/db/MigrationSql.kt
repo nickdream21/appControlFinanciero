@@ -38,5 +38,9 @@ object MigrationSql {
             "ALTER TABLE `bills` ADD COLUMN `income` INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE `bills` ADD COLUMN `accountId` INTEGER",
         ),
+        // Versión 6: plata apartada dentro de una cuenta.
+        5 to listOf(
+            "ALTER TABLE `accounts` ADD COLUMN `reservedCents` INTEGER NOT NULL DEFAULT 0",
+        ),
     )
 }

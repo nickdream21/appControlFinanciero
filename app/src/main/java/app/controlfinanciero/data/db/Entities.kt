@@ -39,6 +39,8 @@ data class AccountEntity(
     val color: Long = 0xFF0A84FF,
     val archived: Boolean = false,
     val sortOrder: Int = 0,
+    /** Parte del saldo que está apartada (una alcancía, plata de otro): no cuenta como libre. */
+    @ColumnInfo(defaultValue = "0") val reservedCents: Long = 0,
 )
 
 @Serializable
