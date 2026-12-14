@@ -28,6 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.material3.TimePicker
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -104,6 +106,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneOffset
 import javax.inject.Inject
 
@@ -154,6 +157,12 @@ data class EditorState(
     val autoLocation: Boolean = false,
     val locating: Boolean = false,
     val saving: Boolean = false,
+    /** El usuario cambió algo: cerrar sin guardar pregunta antes. */
+    val edited: Boolean = false,
+    /** Hora elegida a mano; null usa la del movimiento que se edita o la de ahora. */
+    val time: LocalTime? = null,
+    /** La ubicación tomada sola ya no vale: el gasto fue horas antes o en otro día. */
+    val staleLocation: Boolean = false,
     /** Consumo ya captado por el total de la compra en cuotas que se está por guardar. */
     val duplicateCharge: TransactionEntity? = null,
     val trips: List<TripEntity> = emptyList(),
@@ -165,6 +174,7 @@ data class EditorState(
             locating -> "Buscando…"
             placeName != null -> placeName
             point != null -> "Ubicación guardada"
+            staleLocation -> "Fue en otro lugar · elegir"
             editing == null && autoLocation && !locationCleared && date == LocalDate.now() -> "Se tomará al guardar"
             else -> "Sin ubicación"
         }
@@ -260,37 +270,49 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun setType(type: TxType) = _state.update {
+    private fun edit(change: (EditorState) -> EditorState) = _state.update { change(it).copy(edited = true) }
+
+    fun setType(type: TxType) = edit {
         if (it.type == type) it else it.copy(type = type, categoryId = null, installments = 1)
     }
 
-    fun setDigits(raw: String) = _state.update { it.copy(digits = raw.filter(Char::isDigit).trimStart('0').take(10)) }
-    fun setAccount(id: Long) = _state.update { it.copy(accountId = id, installments = 1) }
-    fun setToAccount(id: Long) = _state.update { it.copy(toAccountId = id) }
-    fun setCategory(id: Long?) = _state.update { it.copy(categoryId = id) }
-    fun setChannel(value: String) = _state.update { it.copy(channel = if (it.channel == value) null else value) }
-    fun setMerchant(value: String) = _state.update { it.copy(merchant = value.take(60)) }
-    fun setNote(value: String) = _state.update { it.copy(note = value.take(200)) }
-    fun setDate(date: LocalDate) = _state.update {
+    fun setDigits(raw: String) = edit { it.copy(digits = raw.filter(Char::isDigit).trimStart('0').take(10)) }
+    fun setAccount(id: Long) = edit { it.copy(accountId = id, installments = 1) }
+    fun setToAccount(id: Long) = edit { it.copy(toAccountId = id) }
+    fun setCategory(id: Long?) = edit { it.copy(categoryId = id) }
+    fun setChannel(value: String) = edit { it.copy(channel = if (it.channel == value) null else value) }
+    fun setMerchant(value: String) = edit { it.copy(merchant = value.take(60)) }
+    fun setNote(value: String) = edit { it.copy(note = value.take(200)) }
+    fun setDate(date: LocalDate) = edit {
         // Lo que se tomó solo es de hoy: no sirve para un movimiento de otro día.
-        if (it.pointIsAuto && date != LocalDate.now()) it.copy(date = date, point = null, placeName = null, pointIsAuto = false)
+        if (it.pointIsAuto && date != LocalDate.now()) it.copy(date = date, point = null, placeName = null, pointIsAuto = false, staleLocation = true)
         else it.copy(date = date)
     }
-    fun setPoint(point: GeoPoint?) = _state.update { it.copy(point = point, placeName = null, locationCleared = point == null, pointIsAuto = false) }
-    fun setSplit(among: Int) = _state.update {
+
+    /** Un gasto de hace más de una hora no ocurrió donde está el usuario ahora. */
+    fun setTime(time: LocalTime) = edit {
+        val longAgo = it.date == LocalDate.now() && time.isBefore(LocalTime.now().minusHours(1))
+        if (longAgo && it.editing == null && (it.pointIsAuto || (it.point == null && !it.locationCleared))) {
+            it.copy(time = time, point = null, placeName = null, pointIsAuto = false, locationCleared = true, staleLocation = true)
+        } else {
+            it.copy(time = time)
+        }
+    }
+    fun setPoint(point: GeoPoint?) = edit { it.copy(point = point, placeName = null, locationCleared = point == null, pointIsAuto = false, staleLocation = false) }
+    fun setSplit(among: Int) = edit {
         val count = among.coerceIn(1, 20)
         it.copy(splitAmong = count, splitPeople = it.splitPeople.take(count - 1))
     }
 
     /** Marca o desmarca a una persona; no se pueden elegir más que las otras partes del reparto. */
-    fun toggleSplitPerson(id: Long) = _state.update {
+    fun toggleSplitPerson(id: Long) = edit {
         when {
             id in it.splitPeople -> it.copy(splitPeople = it.splitPeople - id)
             it.splitPeople.size < it.splitAmong - 1 -> it.copy(splitPeople = it.splitPeople + id)
             else -> it
         }
     }
-    fun setTripExcluded(excluded: Boolean) = _state.update { it.copy(tripExcluded = excluded) }
+    fun setTripExcluded(excluded: Boolean) = edit { it.copy(tripExcluded = excluded) }
 
     fun useCurrentLocation() = locate(auto = false)
 
@@ -305,12 +327,12 @@ class EditorViewModel @Inject constructor(
                 point == null -> it.copy(locating = false)
                 // Mientras se buscaba, el usuario eligió otro punto, lo quitó o cambió el día.
                 auto && (it.point != null || it.locationCleared || it.date != LocalDate.now()) -> it.copy(locating = false)
-                else -> it.copy(locating = false, point = point, placeName = name, locationCleared = false, pointIsAuto = auto)
+                else -> it.copy(locating = false, point = point, placeName = name, locationCleared = false, pointIsAuto = auto, staleLocation = false)
             }
         }
     }
 
-    fun setInstallments(count: Int) = _state.update { it.copy(installments = count.coerceIn(1, 48)) }
+    fun setInstallments(count: Int) = edit { it.copy(installments = count.coerceIn(1, 48)) }
 
     fun dismissDuplicate() = _state.update { it.copy(duplicateCharge = null) }
 
@@ -342,6 +364,7 @@ class EditorViewModel @Inject constructor(
             val split = s.canSplit && s.splitAmong > 1 && s.amountCents > s.shareCents
             val amount = if (split) s.shareCents else s.amountCents
             val occurredAt = when {
+                s.time != null -> s.date.atTime(s.time).atZone(Dates.zone()).toInstant().toEpochMilli()
                 existing != null && Dates.toDate(existing.occurredAt) == s.date -> existing.occurredAt
                 else -> timestampFor(s.date)
             }
@@ -453,7 +476,29 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
     var showLocationOptions by remember { mutableStateOf(false) }
     var showMapPicker by remember { mutableStateOf(false) }
 
-    AppSheet(onDismiss = onDismiss) { close ->
+    var showTimePicker by remember { mutableStateOf(false) }
+
+    AppSheet(
+        onDismiss = onDismiss,
+        dirty = state.edited && !state.saving,
+        footer = { close ->
+            if (state.loaded) {
+                PrimaryButton(
+                    text = when {
+                        state.saving -> "Guardando…"
+                        state.editing?.status == TxStatus.PENDING -> "Confirmar"
+                        state.editing != null -> "Guardar cambios"
+                        else -> "Guardar"
+                    },
+                    enabled = state.canSave && !state.saving,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.save(close)
+                    },
+                )
+            }
+        },
+    ) { close ->
         if (!state.loaded) {
             Spacer(Modifier.height(320.dp))
             return@AppSheet
@@ -547,6 +592,21 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                 divider = true,
                 onClick = { showDatePicker = true },
             )
+            if (!(state.canUseInstallments && state.installments > 1)) {
+                ListRow(
+                    title = "Hora",
+                    trailing = {
+                        val shown = state.time ?: editing?.let { Instant.ofEpochMilli(it.occurredAt).atZone(Dates.zone()).toLocalTime() }
+                        Text(
+                            text = shown?.format(timeFormat) ?: if (state.date == LocalDate.now()) "Ahora" else "Mediodía",
+                            style = Type.body,
+                            color = colors.accent,
+                        )
+                    },
+                    divider = true,
+                    onClick = { showTimePicker = true },
+                )
+            }
             ListRow(
                 title = "Lugar",
                 trailing = {
@@ -621,20 +681,6 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
             }
         }
 
-        Spacer(Modifier.height(Spacing.xl))
-        PrimaryButton(
-            text = when {
-                state.saving -> "Guardando…"
-                pending -> "Confirmar"
-                editing != null -> "Guardar cambios"
-                else -> "Guardar"
-            },
-            enabled = state.canSave && !state.saving,
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                viewModel.save(close)
-            },
-        )
         state.duplicateCharge?.let { captured ->
             AlertDialog(
                 onDismissRequest = viewModel::dismissDuplicate,
@@ -660,6 +706,10 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
         }
     }
 
+    if (showTimePicker) {
+        val start = state.time ?: state.editing?.let { Instant.ofEpochMilli(it.occurredAt).atZone(Dates.zone()).toLocalTime() } ?: LocalTime.now()
+        TimePickerSheet(initial = start, onPick = viewModel::setTime, onDismiss = { showTimePicker = false })
+    }
     if (showDatePicker) {
         DatePickerSheet(initial = state.date, onPick = viewModel::setDate, onDismiss = { showDatePicker = false })
     }
@@ -690,7 +740,13 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
         )
     }
     if (showMapPicker) {
-        MapPointPicker(initial = state.point, onPick = { viewModel.setPoint(it) }, onDismiss = { showMapPicker = false })
+        MapPointPicker(
+            initial = state.point,
+            onPick = { viewModel.setPoint(it) },
+            onDismiss = { showMapPicker = false },
+            // El nombre del local tocado pasa a ser el comercio, si aún no se escribió uno.
+            onPickPlace = { name -> if (state.merchant.isBlank() && state.type != TxType.TRANSFER) viewModel.setMerchant(name) },
+        )
     }
 }
 
@@ -815,4 +871,23 @@ fun DatePickerSheet(initial: LocalDate, onPick: (LocalDate) -> Unit, onDismiss: 
     ) {
         DatePicker(state = pickerState, showModeToggle = false)
     }
+}
+
+private val timeFormat = java.time.format.DateTimeFormatter.ofPattern("h:mm a", Dates.locale)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimePickerSheet(initial: LocalTime, onPick: (LocalTime) -> Unit, onDismiss: () -> Unit) {
+    val pickerState = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = false)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                onPick(LocalTime.of(pickerState.hour, pickerState.minute))
+                onDismiss()
+            }) { Text("Listo") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+        text = { TimePicker(state = pickerState) },
+    )
 }

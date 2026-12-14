@@ -22,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,7 +132,8 @@ private fun rememberMapView(): MapView {
  * que lo acompaña en pantalla tiene la misma información.
  */
 @Composable
-fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier) {
+fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier, onBubbleClick: ((Int) -> Unit)? = null) {
+    val onClick by rememberUpdatedState(onBubbleClick)
     val colors = Ui.colors
     val mapView = rememberMapView()
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -170,6 +172,13 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier) {
                 map = loaded
                 style = loadedStyle
             }
+            // Tocar una burbuja abre los gastos de esa zona.
+            loaded.addOnMapClickListener { where ->
+                val hit = loaded.queryRenderedFeatures(loaded.projection.toScreenLocation(where), "gastos-circulos").firstOrNull()
+                val index = hit?.getNumberProperty("index")?.toInt()
+                if (index != null) onClick?.invoke(index)
+                index != null
+            }
         }
         onDispose {
             style = null
@@ -181,8 +190,9 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier) {
         val currentStyle = style
         val currentMap = map
         if (currentStyle != null && currentMap != null && currentStyle.isFullyLoaded) {
-            val features = bubbles.map { bubble ->
+            val features = bubbles.mapIndexed { index, bubble ->
                 Feature.fromGeometry(Point.fromLngLat(bubble.point.longitude, bubble.point.latitude)).apply {
+                    addNumberProperty("index", index)
                     addNumberProperty("radius", 9f + 27f * sqrt(bubble.weight.coerceIn(0f, 1f)))
                     addStringProperty("label", bubble.label)
                 }
@@ -211,8 +221,15 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier) {
 
 /** Diálogo a pantalla completa para elegir un punto moviendo el mapa bajo un pin fijo. */
 @Composable
-fun MapPointPicker(initial: GeoPoint?, onPick: (GeoPoint) -> Unit, onDismiss: () -> Unit) {
+fun MapPointPicker(
+    initial: GeoPoint?,
+    onPick: (GeoPoint) -> Unit,
+    onDismiss: () -> Unit,
+    /** Si se da, tocar un local del mapa (restaurante, tienda) lo elige y entrega su nombre. */
+    onPickPlace: ((String) -> Unit)? = null,
+) {
     val colors = Ui.colors
+    var placeName by remember { mutableStateOf<String?>(null) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val mapView = rememberMapView()
         var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -225,6 +242,26 @@ fun MapPointPicker(initial: GeoPoint?, onPick: (GeoPoint) -> Unit, onDismiss: ()
                 val start = initial?.let { LatLng(it.latitude, it.longitude) } ?: LIMA
                 loaded.moveCamera(CameraUpdateFactory.newLatLngZoom(start, if (initial != null) 16.5 else 11.0))
                 loaded.setStyle(Style.Builder().fromUri(styleUrl)) { useLocalNames(it) }
+                if (onPickPlace != null) {
+                    loaded.addOnMapClickListener { where ->
+                        val layers = loaded.style?.layers.orEmpty().map { it.id }.filter { it.startsWith("poi") }.toTypedArray()
+                        val place = if (layers.isEmpty()) null else {
+                            loaded.queryRenderedFeatures(loaded.projection.toScreenLocation(where), *layers)
+                                .firstOrNull { it.hasNonNullValueForProperty("name") }
+                        }
+                        val name = place?.let { if (it.hasNonNullValueForProperty("name:es")) it.getStringProperty("name:es") else it.getStringProperty("name") }
+                        if (name != null) {
+                            placeName = name
+                            val at = (place.geometry() as? Point)?.let { LatLng(it.latitude(), it.longitude()) } ?: where
+                            loaded.animateCamera(CameraUpdateFactory.newLatLng(at))
+                        }
+                        name != null
+                    }
+                    // Si el mapa se mueve a mano, el pin ya no está sobre ese local.
+                    loaded.addOnCameraMoveStartedListener { reason ->
+                        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) placeName = null
+                    }
+                }
                 map = loaded
             }
             onDispose { }
@@ -240,7 +277,11 @@ fun MapPointPicker(initial: GeoPoint?, onPick: (GeoPoint) -> Unit, onDismiss: ()
                 modifier = Modifier.align(Alignment.Center).size(44.dp).offset(y = (-20).dp),
             )
             Text(
-                text = "Mueve el mapa hasta que el pin quede donde gastaste",
+                text = when {
+                    placeName != null -> "Lugar: $placeName"
+                    onPickPlace != null -> "Mueve el mapa hasta que el pin quede donde gastaste, o toca un local para elegirlo"
+                    else -> "Mueve el mapa hasta que el pin quede donde gastaste"
+                },
                 style = Type.subhead,
                 color = colors.label,
                 modifier = Modifier
@@ -259,8 +300,9 @@ fun MapPointPicker(initial: GeoPoint?, onPick: (GeoPoint) -> Unit, onDismiss: ()
                     .navigationBarsPadding()
                     .padding(Spacing.lg),
             ) {
-                PrimaryButton("Usar este punto", enabled = map != null) {
+                PrimaryButton(if (placeName != null) "Usar este lugar" else "Usar este punto", enabled = map != null) {
                     map?.cameraPosition?.target?.let { onPick(GeoPoint(it.latitude, it.longitude)) }
+                    placeName?.let { onPickPlace?.invoke(it) }
                     onDismiss()
                 }
                 TextAction("Cancelar", onClick = onDismiss)

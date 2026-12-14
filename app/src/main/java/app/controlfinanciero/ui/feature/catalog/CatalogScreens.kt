@@ -309,7 +309,35 @@ private fun AccountSheet(
     val balanceCents = if (balance.isBlank()) 0L else Money.parse(balance.trim().removePrefix("-"))?.let { if (negative) -it else it }
     val valid = name.isNotBlank() && balanceCents != null && (!isCard || (closing != null && due != null))
 
-    AppSheet(onDismiss = onDismiss, title = if (isNew) "Nueva cuenta" else "Editar cuenta") { close ->
+    val fields = listOf(name, type, color, balance, limit, reserved, closingDay, dueDay)
+    val initialFields = remember { fields }
+    AppSheet(
+        onDismiss = onDismiss,
+        title = if (isNew) "Nueva cuenta" else "Editar cuenta",
+        dirty = fields != initialFields,
+        footer = { close ->
+            PrimaryButton("Guardar", enabled = valid) {
+                val cents = balanceCents ?: 0L
+                val real = if (isCard) -cents else cents
+                // En una cuenta de plata propia que ya existe, la diferencia no se esconde en el saldo
+                // de partida: se pregunta qué fue. Tarjetas, personas y cuentas nuevas se cuadran directo.
+                val ask = !isNew && type.holdsMoney && real != shown
+                val saved = initial.copy(
+                    name = name.trim(),
+                    type = type,
+                    color = color,
+                    initialBalanceCents = if (ask) initial.initialBalanceCents else Ledger.initialToMatch(initial.initialBalanceCents, shown, real),
+                    creditLimitCents = if (isCard) Money.parse(limit) else null,
+                    reservedCents = if (type.holdsMoney) Money.parse(reserved)?.coerceAtLeast(0) ?: 0L else 0L,
+                    closingDay = if (isCard) closing else null,
+                    dueDay = if (isCard) due else null,
+                )
+                onSave(saved)
+                if (ask) onReconcile(saved, real - shown)
+                close()
+            }
+        },
+    ) { close ->
         AppTextField(name, { name = it.take(30) }, "Nombre")
         if (isNew) {
             Spacer(Modifier.height(Spacing.md))
@@ -353,27 +381,7 @@ private fun AccountSheet(
         }
         Spacer(Modifier.height(Spacing.lg))
         SwatchPicker(color) { color = it }
-        Spacer(Modifier.height(Spacing.xl))
-        PrimaryButton("Guardar", enabled = valid) {
-            val cents = balanceCents ?: 0L
-            val real = if (isCard) -cents else cents
-            // En una cuenta de plata propia que ya existe, la diferencia no se esconde en el saldo
-            // de partida: se pregunta qué fue. Tarjetas, personas y cuentas nuevas se cuadran directo.
-            val ask = !isNew && type.holdsMoney && real != shown
-            val saved = initial.copy(
-                name = name.trim(),
-                type = type,
-                color = color,
-                initialBalanceCents = if (ask) initial.initialBalanceCents else Ledger.initialToMatch(initial.initialBalanceCents, shown, real),
-                creditLimitCents = if (isCard) Money.parse(limit) else null,
-                reservedCents = if (type.holdsMoney) Money.parse(reserved)?.coerceAtLeast(0) ?: 0L else 0L,
-                closingDay = if (isCard) closing else null,
-                dueDay = if (isCard) due else null,
-            )
-            onSave(saved)
-            if (ask) onReconcile(saved, real - shown)
-            close()
-        }
+        Spacer(Modifier.height(Spacing.md))
         if (!isNew) {
             TextAction("Eliminar cuenta", color = Ui.colors.negative) {
                 onRemove(initial)

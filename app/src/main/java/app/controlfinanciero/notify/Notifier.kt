@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.controlfinanciero.MainActivity
 import app.controlfinanciero.R
+import app.controlfinanciero.capture.CaptureActionReceiver
 import app.controlfinanciero.capture.CaptureProblem
 import app.controlfinanciero.core.Money
 import app.controlfinanciero.data.db.TxType
@@ -37,14 +38,33 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun movementCaptured(type: TxType, amountCents: Long, detail: String) {
-        val label = if (type == TxType.INCOME) "Ingreso" else "Gasto"
+    /**
+     * [suggestions] son categorías (id y nombre) que se ofrecen como botones para confirmar el
+     * movimiento [txId] sin abrir la app; Android muestra hasta tres.
+     */
+    fun movementCaptured(type: TxType, amountCents: Long, detail: String, txId: Long = 0, suggestions: List<Pair<Long, String>> = emptyList()) {
+        val label = when (type) {
+            TxType.INCOME -> "Ingreso"
+            TxType.EXPENSE -> "Gasto"
+            TxType.TRANSFER -> "Movimiento"
+        }
+        val actions = suggestions.take(3).map { (categoryId, name) ->
+            val intent = Intent(context, CaptureActionReceiver::class.java)
+                .putExtra(CaptureActionReceiver.EXTRA_TX, txId)
+                .putExtra(CaptureActionReceiver.EXTRA_CATEGORY, categoryId)
+            val pending = PendingIntent.getBroadcast(
+                context, categoryId.toInt(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            NotificationCompat.Action(0, name, pending)
+        }
         post(
             id = ID_CAPTURE,
             channel = CHANNEL_CAPTURE,
             title = "$label detectado: ${Money.format(amountCents)}",
-            text = "$detail · Toca para revisarlo",
+            text = if (actions.isEmpty()) "$detail · Toca para revisarlo" else "$detail · Elige la categoría para confirmarlo",
             destination = DESTINATION_INBOX,
+            actions = actions,
         )
     }
 
@@ -137,7 +157,14 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         )
     }
 
-    private fun post(id: Int, channel: String, title: String, text: String, destination: String) {
+    private fun post(
+        id: Int,
+        channel: String,
+        title: String,
+        text: String,
+        destination: String,
+        actions: List<NotificationCompat.Action> = emptyList(),
+    ) {
         if (!canNotify()) return
         val intent = Intent(context, MainActivity::class.java)
             .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -155,6 +182,7 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pending)
             .setAutoCancel(true)
+            .apply { actions.forEach(::addAction) }
             .build()
         try {
             NotificationManagerCompat.from(context).notify(id, notification)
@@ -184,7 +212,8 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         private const val ID_BACKUP = 1002
         private const val CHANNEL_CAPTURE = "capture"
         private const val CHANNEL_REMINDERS = "reminders"
-        private const val ID_CAPTURE = 1001
+        const val ID_CAPTURE = 1001
+        const val DESTINATION_NEW_EXPENSE = "new_expense"
         private const val ID_REMINDER_BASE = 2000
     }
 }

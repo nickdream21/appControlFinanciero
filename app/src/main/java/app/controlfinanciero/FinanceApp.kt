@@ -15,7 +15,11 @@ import app.controlfinanciero.update.UpdateWorker
 import app.controlfinanciero.update.Updater
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
+import app.controlfinanciero.widget.FreeWidget
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -31,6 +35,7 @@ class FinanceApp : Application() {
 
     @Inject @AppScope lateinit var scope: CoroutineScope
 
+    @OptIn(FlowPreview::class)
     override fun onCreate() {
         super.onCreate()
         notifier.createChannels()
@@ -54,6 +59,12 @@ class FinanceApp : Application() {
         scope.launch { runCatching { updater.check(notify = false) } }
         placeResolver.schedule()
         reconnectNotificationReader()
+        // El widget muestra lo libre: se repinta cuando cambian los movimientos, cuentas o pagos fijos.
+        scope.launch {
+            combine(repository.transactions, repository.accounts, repository.bills) { _, _, _ -> }
+                .debounce(1_500)
+                .collect { runCatching { FreeWidget.refresh(this@FinanceApp) } }
+        }
     }
 
     /**

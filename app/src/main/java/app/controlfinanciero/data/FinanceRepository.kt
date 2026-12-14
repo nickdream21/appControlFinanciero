@@ -192,6 +192,13 @@ class FinanceRepository @Inject constructor(
         )
     }
 
+    /** Confirma un movimiento captado con la categoría elegida desde su aviso. */
+    suspend fun confirmCaptured(txId: Long, categoryId: Long) {
+        val tx = txDao.getById(txId) ?: return
+        if (tx.status != TxStatus.PENDING || categoryDao.getAll().none { it.id == categoryId }) return
+        saveTransaction(tx.copy(categoryId = categoryId, status = TxStatus.CONFIRMED))
+    }
+
     suspend fun confirmAllPending() {
         txDao.confirmAllPending()
         budgetAlerts.check()

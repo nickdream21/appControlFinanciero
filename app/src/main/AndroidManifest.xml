@@ -85,6 +85,24 @@
                 android:resource="@xml/update_paths" />
         </provider>
 
+        <!-- Widget de pantalla de inicio: lo libre para gastar y un botón para anotar un gasto. -->
+        <receiver
+            android:name=".widget.FreeWidget"
+            android:exported="true"
+            android:label="@string/widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_free_info" />
+        </receiver>
+
+        <!-- Botones de categoría en el aviso de un movimiento detectado. -->
+        <receiver
+            android:name=".capture.CaptureActionReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".capture.SmsReceiver"
             android:exported="true"

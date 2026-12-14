@@ -17,6 +17,7 @@ import app.controlfinanciero.domain.Channels
 import app.controlfinanciero.domain.GeoPoint
 import app.controlfinanciero.domain.Ledger
 import app.controlfinanciero.domain.People
+import app.controlfinanciero.domain.Suggestions
 import app.controlfinanciero.domain.OwnName
 import app.controlfinanciero.location.LocationProvider
 import app.controlfinanciero.location.PlaceResolver
@@ -28,6 +29,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Movimiento por revisar que salió de un aviso: el texto para avisar al usuario y su id. */
+data class Captured(val title: String, val txId: Long)
 
 /** Convierte avisos (notificaciones y SMS) en movimientos por revisar. */
 @Singleton
@@ -122,7 +126,7 @@ class CaptureProcessor @Inject constructor(
         // La ubicación se pide antes de abrir la transacción para no retenerla mientras llega el GPS.
         val where = if (parsed != null) location.forMovement() else null
 
-        val createdTitle = db.withTransaction {
+        val created = db.withTransaction {
             val raw = RawNotificationEntity(
                 sourceKey = sourceKey,
                 kind = kind,
@@ -136,10 +140,17 @@ class CaptureProcessor @Inject constructor(
             if (parsed == null) null else materialize(raw.copy(id = rawId), parsed, where)
         }
 
-        if (parsed != null && createdTitle != null && settings.settings.first().captureAlerts) {
-            notifier.movementCaptured(parsed.type, parsed.amountCents, createdTitle)
+        if (parsed != null && created != null && settings.settings.first().captureAlerts) {
+            val tx = txDao.getById(created.txId)
+            // Un gasto se puede confirmar desde el aviso eligiendo una de sus categorías probables.
+            val suggestions = if (tx?.type == TxType.EXPENSE) {
+                Suggestions.forExpense(tx.categoryId, txDao.getAll(), db.categoryDao().getAll(), postedAt).map { it.id to it.name }
+            } else {
+                emptyList()
+            }
+            notifier.movementCaptured(tx?.type ?: parsed.type, parsed.amountCents, created.title, created.txId, suggestions)
         }
-        if (createdTitle != null && where != null) placeResolver.schedule()
+        if (created != null && where != null) placeResolver.schedule()
         dao.pruneRaw(postedAt - RAW_RETENTION)
     }
 
@@ -148,7 +159,7 @@ class CaptureProcessor @Inject constructor(
      * usuario, o null si resultó ser un repetido o no hay cuenta donde registrarlo.
      * Debe llamarse dentro de una transacción.
      */
-    private suspend fun materialize(raw: RawNotificationEntity, parsed: ParsedMovement, where: GeoPoint?): String? {
+    private suspend fun materialize(raw: RawNotificationEntity, parsed: ParsedMovement, where: GeoPoint?): Captured? {
         val window = MovementParser.CROSS_SOURCE_WINDOW
         if (parsed.cardPayment) return materializeCardPayment(raw, parsed)
         if (parsed.type != TxType.TRANSFER && OwnName.matches(parsed.party, settings.settings.first().ownerName)) {
@@ -217,11 +228,11 @@ class CaptureProcessor @Inject constructor(
                     ),
                 )
                 dao.updateRaw(raw.id, RawStatus.PARSED, txId)
-                return "${debtor.account.name} te pagó lo que te debía"
+                return Captured("${debtor.account.name} te pagó lo que te debía", txId)
             }
         }
 
-        val categoryId = parsed.party?.normalizedKey()?.let { dao.getMerchantRule(it) }?.categoryId
+        val categoryId = parsed.party?.normalizedKey()?.let { Suggestions.learnedCategory(it, dao.getMerchantRules()) }
         val txId = txDao.insert(
             TransactionEntity(
                 amountCents = parsed.amountCents,
@@ -245,7 +256,7 @@ class CaptureProcessor @Inject constructor(
             ),
         )
         dao.updateRaw(raw.id, RawStatus.PARSED, txId)
-        return parsed.party ?: parsed.ruleName
+        return Captured(parsed.party ?: parsed.ruleName, txId)
     }
 
     /**
@@ -253,7 +264,7 @@ class CaptureProcessor @Inject constructor(
      * tarjeta): no es ingreso ni gasto. El banco que la recibe y el que la envía pueden avisar los
      * dos; el segundo aviso completa el primero en vez de duplicarlo.
      */
-    private suspend fun materializeOwnTransfer(raw: RawNotificationEntity, parsed: ParsedMovement): String? {
+    private suspend fun materializeOwnTransfer(raw: RawNotificationEntity, parsed: ParsedMovement): Captured? {
         val accounts = accountDao.getAll().filter { !it.archived && it.type.holdsMoney }
         val known = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id } }
         val incoming = parsed.type == TxType.INCOME
@@ -291,14 +302,14 @@ class CaptureProcessor @Inject constructor(
             ),
         )
         dao.updateRaw(raw.id, RawStatus.PARSED, txId)
-        return "Entre tus cuentas"
+        return Captured("Entre tus cuentas", txId)
     }
 
     /**
      * Abono a la tarjeta de crédito: sale de la cuenta enlazada a la app que avisa (o de la cuenta
      * bancaria) y baja la deuda de la tarjeta. Si ya se registró con "Registrar pago", no se repite.
      */
-    private suspend fun materializeCardPayment(raw: RawNotificationEntity, parsed: ParsedMovement): String? {
+    private suspend fun materializeCardPayment(raw: RawNotificationEntity, parsed: ParsedMovement): Captured? {
         val accounts = accountDao.getAll().filter { !it.archived }
         val card = accounts.firstOrNull { it.type == AccountType.CREDIT_CARD }
         val from = dao.getSource(raw.sourceKey)?.accountId?.takeIf { id -> accounts.any { it.id == id && it.type.holdsMoney } }
@@ -329,7 +340,7 @@ class CaptureProcessor @Inject constructor(
             ),
         )
         dao.updateRaw(raw.id, RawStatus.PARSED, txId)
-        return "Pago de ${card.name}"
+        return Captured("Pago de ${card.name}", txId)
     }
 
     /** Los bancos escriben desde códigos cortos o remitentes con letras, no desde celulares. */

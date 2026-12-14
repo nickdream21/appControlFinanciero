@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import app.controlfinanciero.ui.designsystem.Chip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -108,6 +111,9 @@ data class PlacesState(
     val waitingForName: Int = 0,
     val rowsByPlace: Map<Long, List<TxRow>> = emptyMap(),
     val locationEnabled: Boolean = false,
+    /** Categorías principales con gastos ubicados este mes, para filtrar. */
+    val categories: List<app.controlfinanciero.data.db.CategoryEntity> = emptyList(),
+    val categoryId: Long? = null,
 ) {
     val canGoForward: Boolean get() = month < YearMonth.now()
     val bubbles: List<MapBubble>
@@ -125,12 +131,22 @@ class PlacesViewModel @Inject constructor(repository: FinanceRepository, setting
         Catalog(categories, accounts, places, settings)
     }
 
-    val state: StateFlow<PlacesState> = combine(repository.transactions, catalog, month) { txs, catalog, month ->
+    private val category = MutableStateFlow<Long?>(null)
+
+    fun selectCategory(id: Long?) { category.value = id }
+
+    val state: StateFlow<PlacesState> = combine(repository.transactions, catalog, month, category) { txs, catalog, month, category ->
         val from = Dates.startOfDay(month.atDay(1))
         val to = Dates.startOfDay(month.plusMonths(1).atDay(1))
-        val expenses = txs.filter {
+        val ofMonth = txs.filter {
             it.type == TxType.EXPENSE && it.status == TxStatus.CONFIRMED && it.occurredAt >= from && it.occurredAt < to
         }
+        // Una subcategoría cuenta para su categoría principal.
+        val parents = app.controlfinanciero.domain.CategoryTree.parents(catalog.categories)
+        fun root(id: Long?) = id?.let { parents[it] ?: it }
+        val present = ofMonth.filter { it.point != null }.mapNotNullTo(HashSet()) { root(it.categoryId) }
+        val selected = category?.takeIf { it in present }
+        val expenses = if (selected == null) ofMonth else ofMonth.filter { root(it.categoryId) == selected }
         val spends = Trips.byPlace(expenses, catalog.places)
         val located = spends.sumOf { it.cents }
         PlacesState(
@@ -143,6 +159,8 @@ class PlacesViewModel @Inject constructor(repository: FinanceRepository, setting
             rowsByPlace = Ledger.rows(expenses.filter { it.placeId != null }, catalog.categories, catalog.accounts)
                 .groupBy { it.tx.placeId!! },
             locationEnabled = catalog.settings.locationEnabled,
+            categories = catalog.categories.filter { it.id in present },
+            categoryId = selected,
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlacesState())
 
@@ -173,6 +191,20 @@ fun PlacesScreen(
             MonthSwitcher(state.month, state.canGoForward, viewModel::previousMonth, viewModel::nextMonth, Modifier.gutter())
         }
 
+        if (state.categories.size > 1) {
+            item(key = "categories") {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).gutter().padding(top = Spacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Chip("Todo", selected = state.categoryId == null) { viewModel.selectCategory(null) }
+                    state.categories.forEach { category ->
+                        Chip(category.name, selected = state.categoryId == category.id) { viewModel.selectCategory(category.id) }
+                    }
+                }
+            }
+        }
+
         if (!state.loading && state.spends.isEmpty()) {
             item(key = "empty") {
                 if (state.locationEnabled) {
@@ -199,7 +231,11 @@ fun PlacesScreen(
         }
 
         item(key = "map") {
-            SpendMap(state.bubbles, Modifier.gutter().padding(top = Spacing.sm).fillMaxWidth().height(300.dp))
+            SpendMap(
+                state.bubbles,
+                Modifier.gutter().padding(top = Spacing.sm).fillMaxWidth().height(300.dp),
+                onBubbleClick = { index -> state.spends.getOrNull(index)?.let { selected = it } },
+            )
         }
         item(key = "list-header") { SectionHeader("Por zona") }
         item(key = "list") {

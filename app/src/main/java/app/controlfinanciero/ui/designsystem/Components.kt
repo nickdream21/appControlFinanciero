@@ -47,6 +47,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.SheetValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -483,14 +489,36 @@ fun AppTextField(
 
 /**
  * Hoja inferior para crear y editar. [content] recibe `close`, que anima el cierre antes de
- * avisar a quien la abrió.
+ * avisar a quien la abrió. [footer] queda fijo debajo del contenido y encima del teclado: ahí va
+ * el botón Guardar. Con [dirty], cerrar con Atrás, deslizando o tocando fuera pregunta antes de
+ * perder lo escrito; `close` cierra sin preguntar (se usa después de guardar).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppSheet(onDismiss: () -> Unit, title: String? = null, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+fun AppSheet(
+    onDismiss: () -> Unit,
+    title: String? = null,
+    dirty: Boolean = false,
+    footer: (@Composable ColumnScope.(close: () -> Unit) -> Unit)? = null,
+    content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
+) {
+    val isDirty by rememberUpdatedState(dirty)
+    var closing by remember { mutableStateOf(false) }
+    var askDiscard by remember { mutableStateOf(false) }
+    val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target ->
+            if (target == SheetValue.Hidden && isDirty && !closing) {
+                askDiscard = true
+                false
+            } else {
+                true
+            }
+        },
+    )
     val scope = rememberCoroutineScope()
     val close: () -> Unit = {
+        closing = true
         scope.launch { state.hide() }.invokeOnCompletion { onDismiss() }
     }
     ModalBottomSheet(
@@ -499,24 +527,45 @@ fun AppSheet(onDismiss: () -> Unit, title: String? = null, content: @Composable 
         containerColor = Ui.colors.background,
         shape = RoundedCornerShape(topStart = Radii.lg, topEnd = Radii.lg),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .padding(horizontal = Spacing.lg)
-                .padding(bottom = Spacing.xl),
-        ) {
-            if (title != null) {
-                Text(
-                    text = title,
-                    style = Type.title,
-                    color = Ui.colors.label,
-                    modifier = Modifier.padding(bottom = Spacing.lg).semantics { heading() },
-                )
+        Column(Modifier.fillMaxWidth().imePadding()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = if (footer == null) Spacing.xl else Spacing.md),
+            ) {
+                if (title != null) {
+                    Text(
+                        text = title,
+                        style = Type.title,
+                        color = Ui.colors.label,
+                        modifier = Modifier.padding(bottom = Spacing.lg).semantics { heading() },
+                    )
+                }
+                content(close)
             }
-            content(close)
+            if (footer != null) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.lg).padding(top = Spacing.sm, bottom = Spacing.lg)) {
+                    footer(close)
+                }
+            }
         }
+    }
+    if (askDiscard) {
+        AlertDialog(
+            onDismissRequest = { askDiscard = false },
+            title = { Text("¿Salir sin guardar?") },
+            text = { Text("Se perderá lo que escribiste.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    askDiscard = false
+                    close()
+                }) { Text("Salir", color = Ui.colors.negative) }
+            },
+            dismissButton = { TextButton(onClick = { askDiscard = false }) { Text("Seguir editando") } },
+        )
     }
 }
 

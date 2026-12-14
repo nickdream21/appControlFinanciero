@@ -5,4 +5,8 @@
     <string name="channel_reminders">Recordatorios</string>
     <string name="channel_capture">Movimientos detectados</string>
     <string name="share_label">Registrar gasto</string>
+    <string name="widget_title">Libre para gastar</string>
+    <string name="widget_add">+ Gasto</string>
+    <string name="widget_add_description">Registrar un gasto</string>
+    <string name="widget_description">Lo que te queda libre y un botón para anotar un gasto</string>
 </resources>

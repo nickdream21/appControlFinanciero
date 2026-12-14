@@ -130,6 +130,7 @@ fun AppRoot(destination: String?, onDestinationHandled: () -> Unit) {
             Notifier.DESTINATION_ANALYTICS -> nav.switchTab(AnalyticsRoute)
             Notifier.DESTINATION_UPDATE -> nav.switchTab(HomeRoute)
             Notifier.DESTINATION_BILLS -> nav.navigate(BillsRoute) { launchSingleTop = true }
+            Notifier.DESTINATION_NEW_EXPENSE -> editor = EditorRequest()
             Notifier.DESTINATION_ACCOUNTS -> nav.navigate(AccountsRoute()) { launchSingleTop = true }
         }
         if (destination != null) onDestinationHandled()

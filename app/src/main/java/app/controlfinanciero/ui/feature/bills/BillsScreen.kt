@@ -302,7 +302,29 @@ private fun BillSheet(
     val valid = name.isNotBlank() && dueDay != null && (cents != null && cents > 0 || (amount.isBlank() && !income))
 
     val what = if (income) "ingreso fijo" else "pago fijo"
-    AppSheet(onDismiss = onDismiss, title = if (isNew) "Nuevo $what" else "Editar $what") { close ->
+    val fields = listOf(name, amount, day, among, categoryId, accountId, paid)
+    val initialFields = remember { fields }
+    AppSheet(
+        onDismiss = onDismiss,
+        title = if (isNew) "Nuevo $what" else "Editar $what",
+        dirty = fields != initialFields,
+        footer = { close ->
+            PrimaryButton("Guardar", enabled = valid) {
+                onSave(
+                    initial.copy(
+                        name = name.trim(),
+                        amountCents = cents,
+                        dueDay = dueDay ?: 1,
+                        categoryId = categoryId,
+                        accountId = if (income) accountId else null,
+                        sharedAmong = sharedAmong,
+                        paidMonth = if (paid) month else initial.paidMonth?.takeIf { it != month },
+                    ),
+                )
+                close()
+            }
+        },
+    ) { close ->
         AppTextField(name, { name = it.take(30) }, if (income) "Nombre (por ejemplo: Sueldo)" else "Nombre (por ejemplo: Claro, MiFibra)")
         Spacer(Modifier.height(Spacing.sm))
         AppTextField(amount, { amount = it }, if (income) "Cuánto recibes" else "Monto total (opcional)", keyboardType = KeyboardType.Decimal, prefix = "S/ ")
@@ -329,21 +351,6 @@ private fun BillSheet(
         if (!isNew) {
             Spacer(Modifier.height(Spacing.lg))
             Chip(if (income) "Ya llegó este mes" else "Ya lo pagué este mes", selected = paid) { paid = !paid }
-        }
-        Spacer(Modifier.height(Spacing.xl))
-        PrimaryButton("Guardar", enabled = valid) {
-            onSave(
-                initial.copy(
-                    name = name.trim(),
-                    amountCents = cents,
-                    dueDay = dueDay ?: 1,
-                    categoryId = categoryId,
-                    accountId = if (income) accountId else null,
-                    sharedAmong = sharedAmong,
-                    paidMonth = if (paid) month else initial.paidMonth?.takeIf { it != month },
-                ),
-            )
-            close()
         }
         if (!isNew) {
             TextAction("Eliminar $what", color = Ui.colors.negative) {
