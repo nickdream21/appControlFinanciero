@@ -24,7 +24,7 @@ data class ParsedMovement(
 object MovementParser {
 
     private val amountPattern: Pattern =
-        Pattern.compile("(?:S/\\.?|PEN)\\s*(\\d[\\d.,]*)", Pattern.CASE_INSENSITIVE)
+        Pattern.compile("(?:S/\\.?|PEN)[\\s\\u00A0\\u202F]*(\\d[\\d.,]*)", Pattern.CASE_INSENSITIVE)
 
     private val expensePartyPatterns = listOf(
         Pattern.compile("\\ben\\s+([A-Z0-9][\\p{L}0-9 *&'._-]{2,40})"),
@@ -49,6 +49,33 @@ object MovementParser {
     }
 
     fun containsAmount(text: String): Boolean = amountPattern.matcher(text).find()
+
+    private val promoHints = listOf(
+        "sorteo", "participa", "regalamos", "ganate", "gana ", "descuento", "dscto", "sin intereses",
+        "aprovecha", "oferta", "compra desde", "desde s/", "hasta s/", "promocion", "cashback", "solo por hoy",
+        "t&c", "tyc", "cupon", "te esperamos", "no te lo pierdas", "ultimos dias", "pre aprobad", "preaprobad",
+    )
+
+    /** Palabras de algo que ya pasó: con ellas el aviso es de un movimiento aunque mencione una oferta. */
+    private val doneHints = listOf(
+        "realizaste", "compraste", "pagaste", "yapeaste", "plineaste", "transferiste", "enviaste", "retiraste",
+        "recibiste", "abonaste", "hiciste", "te envio", "te yape", "te pline", "te deposit", "te transfir",
+        "consumo", "compra por", "compra realizada", "se realizo", "has realizado", "se cargo", "constancia",
+    )
+
+    /**
+     * Publicidad que menciona un monto ("¡Regalamos S/500! Compra desde S/499 con tu CMR…"): no es
+     * un movimiento. Antes la regla genérica "compra" la volvía un gasto con la tarjeta.
+     */
+    fun isPromo(text: String): Boolean {
+        val normalized = text.normalizedKey()
+        return promoHints.any { normalized.contains(it) } && doneHints.none { normalized.contains(it) }
+    }
+
+    private val reversalHints = listOf("anul", "extorn", "devoluc", "devolvi", "reembols", "reverti", "reversa")
+
+    /** "Se anuló tu compra de S/ 50", "Extorno de consumo": la plata vuelve, no es otro gasto. */
+    fun isReversal(text: String): Boolean = text.normalizedKey().let { n -> reversalHints.any { n.contains(it) } }
 
     /**
      * Texto de una notificación que se entrega a las reglas. Si el cuerpo ya trae el monto, el
@@ -77,7 +104,9 @@ object MovementParser {
         cardPaymentAmount(text)?.let { amount ->
             return ParsedMovement(amount, TxType.TRANSFER, party = null, creditCard = true, ruleName = "Pago de tarjeta", cardPayment = true)
         }
+        if (isPromo(text)) return null
         val normalized = text.normalizedKey()
+        val reversal = reversalHints.any { normalized.contains(it) }
         for (rule in rules) {
             if (!rule.enabled) continue
             if (rule.sourceKey != null && rule.sourceKey != sourceKey) continue
@@ -103,12 +132,13 @@ object MovementParser {
             if (amount <= 0) continue
             party = party ?: guessParty(text, rule.direction)
 
+            val undone = reversal && rule.direction == TxType.EXPENSE
             return ParsedMovement(
                 amountCents = amount,
-                type = rule.direction,
+                type = if (undone) TxType.INCOME else rule.direction,
                 party = party?.let(::cleanParty),
                 creditCard = creditCardHints.any { normalized.contains(it) },
-                ruleName = rule.name,
+                ruleName = if (undone) "Devolución" else rule.name,
             )
         }
         return null
@@ -125,6 +155,8 @@ object MovementParser {
 
     private fun cleanParty(raw: String): String? =
         raw.replace(Regex("\\s+"), " ")
+            // "TIENDA SA con tu tarjeta…": lo que sigue ya no es el nombre del comercio.
+            .replace(Regex("\\s+(con|desde|a) tu\\b.*$", RegexOption.IGNORE_CASE), "")
             .trim(' ', '.', ',', '-', '*', '!')
             .take(40)
             .takeIf { it.length >= 2 }

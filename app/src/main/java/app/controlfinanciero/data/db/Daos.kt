@@ -137,6 +137,12 @@ interface TransactionDao {
     )
     suspend fun findCapturedCharges(accountId: Long, amountCents: Long, from: Long, to: Long): List<TransactionEntity>
 
+    @Query("SELECT * FROM transactions WHERE installmentPlanId = :planId ORDER BY installmentNumber")
+    suspend fun getByPlan(planId: Long): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE groupId = :groupId")
+    suspend fun getByGroup(groupId: Long): List<TransactionEntity>
+
     @Query("SELECT * FROM transactions WHERE installmentPlanId = :planId ORDER BY installmentNumber LIMIT 1")
     suspend fun firstOfPlan(planId: Long): TransactionEntity?
 
@@ -189,6 +195,9 @@ interface TripDao {
     @Query("DELETE FROM trips WHERE edited = 0 AND dismissed = 0")
     suspend fun deleteAutomatic()
 
+    @Query("DELETE FROM trips WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Query("DELETE FROM trips")
     suspend fun clear()
 }
@@ -207,6 +216,12 @@ interface InstallmentPlanDao {
 
     @Insert
     suspend fun insert(plan: InstallmentPlanEntity): Long
+
+    @Update
+    suspend fun update(plan: InstallmentPlanEntity)
+
+    @Query("SELECT * FROM installment_plans WHERE id = :id")
+    suspend fun getById(id: Long): InstallmentPlanEntity?
 
     @Insert
     suspend fun insertAll(plans: List<InstallmentPlanEntity>)
@@ -253,6 +268,10 @@ interface CaptureDao {
 
     @Query("SELECT * FROM raw_notifications WHERE status = :status ORDER BY postedAt DESC LIMIT 200")
     fun observeRaw(status: RawStatus): Flow<List<RawNotificationEntity>>
+
+    /** Lo último que se leyó, sea cual sea su resultado: sirve para saber por qué algo no se anotó. */
+    @Query("SELECT * FROM raw_notifications ORDER BY postedAt DESC LIMIT 80")
+    fun observeRecentRaw(): Flow<List<RawNotificationEntity>>
 
     @Query("SELECT * FROM raw_notifications WHERE status = :status ORDER BY postedAt")
     suspend fun getRawByStatus(status: RawStatus): List<RawNotificationEntity>

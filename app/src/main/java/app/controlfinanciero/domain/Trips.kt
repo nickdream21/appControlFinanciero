@@ -38,7 +38,8 @@ data class LocatedSpend(val epochDay: Long, val point: GeoPoint, val city: Strin
 
 data class DetectedTrip(val name: String, val startEpochDay: Long, val endEpochDay: Long)
 
-data class PlaceSpend(val place: PlaceEntity, val cents: Long, val count: Int, val fraction: Float)
+/** [center]: centro de los gastos de la zona, pesado por monto; la burbuja va ahí y no en la primera compra. */
+data class PlaceSpend(val place: PlaceEntity, val cents: Long, val count: Int, val fraction: Float, val center: GeoPoint = place.point)
 
 data class TripSummary(
     val trip: TripEntity,
@@ -108,7 +109,14 @@ object Trips {
         return located.groupBy { it.placeId }
             .map { (placeId, items) ->
                 val cents = items.sumOf { it.amountCents }
-                PlaceSpend(byId.getValue(placeId!!), cents, items.size, cents.toFloat() / total)
+                val place = byId.getValue(placeId!!)
+                val located = items.filter { it.latitude != null && it.longitude != null && it.amountCents > 0 }
+                val weight = located.sumOf { it.amountCents }.toDouble()
+                val center = if (weight <= 0) place.point else GeoPoint(
+                    located.sumOf { it.latitude!! * it.amountCents } / weight,
+                    located.sumOf { it.longitude!! * it.amountCents } / weight,
+                )
+                PlaceSpend(place, cents, items.size, cents.toFloat() / total, center)
             }
             .sortedByDescending { it.cents }
     }

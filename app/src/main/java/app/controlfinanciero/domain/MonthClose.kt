@@ -93,7 +93,7 @@ data class MonthClose(
             val from = Dates.startOfDay(month.atDay(1), zone)
             val names = categories.associate { it.id to it.name }
             val biggest = txs.asSequence()
-                .filter { it.type == TxType.EXPENSE && it.status == TxStatus.CONFIRMED && it.occurredAt in from..end }
+                .filter { it.type == TxType.EXPENSE && it.status == TxStatus.CONFIRMED && it.occurredAt in from..end && !Ledger.isAdjustment(it) }
                 .sortedByDescending { it.amountCents }
                 .take(5)
                 .map { tx ->

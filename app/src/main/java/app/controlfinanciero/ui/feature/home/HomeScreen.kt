@@ -131,6 +131,7 @@ data class HomeState(
     val expenseCents: Long = 0,
     val budgetLimitCents: Long = 0,
     val budgetSpentCents: Long = 0,
+    val budgetWorst: String? = null,
     val accounts: List<AccountBalance> = emptyList(),
     val cards: List<Pair<AccountEntity, CardStatus>> = emptyList(),
     val recent: List<TxRow> = emptyList(),
@@ -182,6 +183,12 @@ class HomeViewModel @Inject constructor(repository: FinanceRepository, private v
             activeTrip = Trips.tripOn(today.toEpochDay(), trips)?.let { Trips.summary(it, txs) },
             budgetLimitCents = budgets.sumOf { it.limitCents },
             budgetSpentCents = budgets.sumOf { summary.byCategory[it.categoryId] ?: 0L },
+            // El promedio esconde el problema: una categoría puede ir al 150 % con el total al 60 %.
+            budgetWorst = budgets
+                .map { it to (summary.byCategory[it.categoryId] ?: 0L) - it.limitCents }
+                .filter { (_, over) -> over > 0 }
+                .maxByOrNull { (_, over) -> over }
+                ?.let { (budget, over) -> categories.firstOrNull { it.id == budget.categoryId }?.let { "${it.name}: te pasaste por ${Money.format(over)}" } },
             accounts = active.filter { it.type.holdsMoney }.map { AccountBalance(it, balances[it.id] ?: 0L) },
             cards = active.filter { it.type == AccountType.CREDIT_CARD }.map { it to CreditCard.status(it, txs, today, now) },
             recent = Ledger.rows(
@@ -399,10 +406,11 @@ fun HomeScreen(
                             detail = when {
                                 state.budgetLimitCents <= 0 -> "Define cuánto gastar"
                                 over -> "Te pasaste por ${Money.format(state.budgetSpentCents - state.budgetLimitCents)}"
+                                state.budgetWorst != null -> state.budgetWorst.orEmpty()
                                 else -> "Quedan ${Money.format(state.budgetLimitCents - state.budgetSpentCents)}"
                             },
                             icon = Icons.Rounded.DonutLarge,
-                            color = if (over) colors.negative else colors.positive,
+                            color = if (over) colors.negative else if (state.budgetWorst != null) colors.warning else colors.positive,
                             progress = if (state.budgetLimitCents > 0) state.budgetSpentCents.toFloat() / state.budgetLimitCents else null,
                             modifier = Modifier.weight(1f),
                             onClick = onOpenBudgets,
@@ -438,13 +446,18 @@ fun HomeScreen(
     if (showFreedom && freedom != null) FreedomSheet(freedom) { showFreedom = false }
 }
 
+private const val TIGHT_PER_DAY = 500L
+
 /** "Puedes gastar S/ 12.00 por día hasta el 30 dic (tu próximo ingreso)". */
 private fun freedomHint(freedom: FreedomSummary): String {
     val until = if (freedom.untilIsIncome) "hasta el ${Dates.short(freedom.until)}, tu próximo ingreso" else "hasta fin de mes"
     val days = if (freedom.days == 1L) "1 día" else "${freedom.days} días"
     return when {
         freedom.freeCents < 0 -> "Te faltan ${Money.format(-freedom.freeCents)} para cubrir lo comprometido $until"
+        freedom.freeCents == 0L -> "No queda nada libre $until: todo está comprometido"
         freedom.days == 1L -> "Es lo que puedes gastar hoy ($until)"
+        // Con tan poco, "S/ 0.05 por día" no ayuda a nadie.
+        freedom.perDayCents < TIGHT_PER_DAY -> "Es todo lo que queda $until ($days): solo lo imprescindible"
         else -> "Puedes gastar ${Money.format(freedom.perDayCents)} por día · $days $until"
     }
 }
@@ -551,7 +564,7 @@ fun CategoryBar(spend: CategorySpend) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text("${(spend.fraction * 100).toInt()}%", style = Type.moneySmall, color = colors.secondaryLabel)
+            Text((spend.fraction * 100).toInt().let { if (it == 0 && spend.cents > 0) "<1%" else "$it%" }, style = Type.moneySmall, color = colors.secondaryLabel)
             Spacer(Modifier.width(Spacing.md))
             Text(Money.format(spend.cents), style = Type.moneySmall, color = colors.label)
         }

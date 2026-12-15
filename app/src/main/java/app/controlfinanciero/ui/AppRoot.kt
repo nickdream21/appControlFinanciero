@@ -186,7 +186,7 @@ fun AppRoot(destination: String?, onDestinationHandled: () -> Unit) {
             }
             composable<TransactionsRoute> { TransactionsScreen(onEdit = openEditor) }
             composable<AnalyticsRoute> {
-                AnalyticsScreen(onOpenPlaces = { nav.navigate(PlacesRoute) }, onOpenTrips = { nav.navigate(TripsRoute) })
+                AnalyticsScreen(onOpenPlaces = { nav.navigate(PlacesRoute) }, onOpenTrips = { nav.navigate(TripsRoute) }, onEdit = openEditor)
             }
             composable<CardRoute> {
                 CardScreen(onAddCard = { nav.navigate(AccountsRoute(createCard = true)) }, onEdit = openEditor)

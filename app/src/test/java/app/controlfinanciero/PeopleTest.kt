@@ -97,4 +97,54 @@ class PeopleTest {
         assertEquals(LocalDate.of(2027, 1, 10), list[3].date)
         assertNull(list.last().date)
     }
+
+    @Test
+    fun `quien paga por un grupo se reconoce por sus nombres de pago`() {
+        val group = AccountEntity(id = 6, name = "Recibo compartido", type = AccountType.PERSON, aliases = "Carlos Ruiz Soto, Maria Diaz")
+        val all = People.debts(accounts + group, Ledger.balances(accounts + group, emptyList(), now))
+        // Aunque el grupo no deba nada hoy, y con el apellido recortado por la app.
+        assertEquals("Recibo compartido", People.debtorFor("CARLOS RUIZ", all)?.account?.name)
+        assertEquals("Recibo compartido", People.debtorFor("Carlos Ru*", all)?.account?.name)
+        assertEquals("Recibo compartido", People.debtorFor("Maria Diaz Lopez", all)?.account?.name)
+        assertNull(People.debtorFor("Carlos Mendoza", all))
+        assertNull(People.debtorFor("Maria", all))
+        assertEquals("Carlos Ruiz Soto, Maria Diaz, Ana Paz", People.withAlias(group, " Ana Paz ").aliases)
+        assertEquals(group, People.withAlias(group, "maria diaz"))
+    }
+
+    @Test
+    fun `lo cargado a la tarjeta para otra persona se separa de cada pago`() {
+        // La tarjeta cierra el 10 y vence el 5. Hoy es 14 dic: el periodo en curso cierra el 10 ene.
+        fun at(date: LocalDate) = Dates.noon(date, zone)
+        val plan = app.controlfinanciero.data.db.InstallmentPlanEntity(
+            id = 9, accountId = card.id, description = "Material", totalCents = 100_000, installments = 2,
+            firstChargeEpochDay = LocalDate.of(2026, 12, 11).toEpochDay(), installmentCents = 55_000, owedByAccountId = rosa.id, owedCents = 100_000,
+        )
+        assertEquals(listOf(55_000L, 55_000L), app.controlfinanciero.domain.Installments.amounts(plan))
+        assertEquals(55_000L, app.controlfinanciero.domain.Installments.owedPart(55_000, plan))
+        assertEquals(27_500L, app.controlfinanciero.domain.Installments.owedPart(55_000, plan.copy(owedCents = 50_000)))
+        assertEquals(listOf(50_000L, 50_000L), app.controlfinanciero.domain.Installments.amounts(plan.copy(installmentCents = null)))
+
+        val clean = rosa.copy(initialBalanceCents = 0)
+        val all = listOf(bank, clean, card)
+        val txs = listOf(
+            // Cuota de diciembre (ya cargada) y de enero (por cargar), ambas para Rosa; y un gasto propio.
+            TransactionEntity(id = 1, amountCents = 55_000, type = TxType.TRANSFER, occurredAt = at(LocalDate.of(2026, 12, 11)), accountId = card.id, toAccountId = rosa.id, installmentPlanId = 9, installmentNumber = 1),
+            TransactionEntity(id = 2, amountCents = 55_000, type = TxType.TRANSFER, occurredAt = at(LocalDate.of(2027, 1, 11)), accountId = card.id, toAccountId = rosa.id, installmentPlanId = 9, installmentNumber = 2),
+            TransactionEntity(id = 3, amountCents = 20_000, type = TxType.EXPENSE, occurredAt = at(LocalDate.of(2026, 12, 12)), accountId = card.id),
+        )
+        val balances = Ledger.balances(all, txs, now)
+        assertEquals(55_000L, balances[rosa.id])
+        val payments = app.controlfinanciero.domain.CreditCard.payments(card, txs, today, now, owedNow = mapOf(rosa.id to 55_000L), zone = zone)
+        assertEquals(listOf(75_000L, 55_000L), payments.map { it.cents })
+        assertEquals(listOf(55_000L, 55_000L), payments.map { it.othersCents })
+        assertEquals(listOf(20_000L, 0L), payments.map { it.ownCents })
+        assertEquals(listOf(LocalDate.of(2027, 2, 5) to 55_000L, LocalDate.of(2027, 3, 5) to 55_000L), People.dues(all, txs, balances, today, now, zone)[rosa.id])
+
+        // Si Rosa ya devolvió la primera cuota, de ese pago ya no hay nada que cobrarle.
+        val repaid = txs + TransactionEntity(id = 4, amountCents = 55_000, type = TxType.TRANSFER, occurredAt = now - 1, accountId = rosa.id, toAccountId = bank.id)
+        val after = app.controlfinanciero.domain.CreditCard.payments(card, repaid, today, now, owedNow = mapOf(rosa.id to 0L), zone = zone)
+        assertEquals(listOf(0L, 55_000L), after.map { it.othersCents })
+        assertEquals(2, app.controlfinanciero.domain.CreditCard.planProgress(listOf(plan), txs, at(LocalDate.of(2027, 1, 12)), zone).single().chargedCount)
+    }
 }

@@ -1,5 +1,6 @@
 package app.controlfinanciero.ui.feature.capture
 
+import app.controlfinanciero.data.db.RawStatus
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -113,6 +114,10 @@ class CaptureViewModel @Inject constructor(
     ) { sources, rules, unrecognized, accounts, settings ->
         CaptureState(sources, rules, unrecognized, accounts.filter { !it.archived }, settings.captureAlerts, settings.ownerName)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CaptureState())
+
+    /** Últimos avisos leídos con su resultado, para el registro de "No reconocidas". */
+    val recent: StateFlow<List<RawNotificationEntity>> = capture.recent
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _installedApps = MutableStateFlow<List<InstalledApp>?>(null)
     val installedApps: StateFlow<List<InstalledApp>?> = _installedApps
@@ -417,6 +422,8 @@ fun UnrecognizedScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, view
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
     var ruleDraft by remember { mutableStateOf<ParserRuleEntity?>(null) }
+    val recent by viewModel.recent.collectAsStateWithLifecycle()
+    var showLog by remember { mutableStateOf(false) }
 
     ScreenScaffold(title = "No reconocidas", onBack = onBack) {
         if (state.unrecognized.isEmpty()) {
@@ -427,8 +434,48 @@ fun UnrecognizedScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, view
                     message = "Aquí aparecen los avisos con un monto que ninguna regla supo interpretar.",
                 )
             }
-            return@ScreenScaffold
         }
+        // Registro de todo lo leído: dice qué pasó con cada aviso (anotado, repetido, publicidad).
+        val log = recent.filter { it.status != RawStatus.UNRECOGNIZED }
+        if (log.isNotEmpty()) {
+            item(key = "log-toggle") {
+                GroupCard(Modifier.gutter().padding(bottom = Spacing.md)) {
+                    ListRow(
+                        title = "Avisos leídos",
+                        subtitle = if (showLog) "Toca para ocultar" else "Los últimos ${log.size} y qué se hizo con cada uno. Si un pago no se anotó, aquí se ve por qué.",
+                        subtitleLines = 3,
+                        showChevron = !showLog,
+                        onClick = { showLog = !showLog },
+                    )
+                }
+            }
+            if (showLog) {
+                items(log, key = { "log-${it.id}" }) { raw ->
+                    GroupCard(Modifier.gutter().padding(bottom = Spacing.sm)) {
+                        Column(Modifier.padding(Spacing.lg)) {
+                            Text(
+                                text = "${state.sourceLabel(raw.sourceKey)} · ${rawDateFormat.format(Instant.ofEpochMilli(raw.postedAt).atZone(Dates.zone()))}",
+                                style = Type.caption,
+                                color = colors.secondaryLabel,
+                            )
+                            Text(raw.text, style = Type.footnote, color = colors.label, modifier = Modifier.padding(top = Spacing.xs))
+                            Text(
+                                text = when (raw.status) {
+                                    RawStatus.PARSED -> if (raw.transactionId != null) "Se anotó como movimiento" else "Se leyó"
+                                    RawStatus.DUPLICATE -> "Repetido: ya estaba anotado"
+                                    RawStatus.IGNORED -> if (MovementParser.isPromo(raw.text)) "Publicidad: no es un movimiento" else "Descartado"
+                                    RawStatus.UNRECOGNIZED -> "Sin reconocer"
+                                },
+                                style = Type.caption,
+                                color = if (raw.status == RawStatus.PARSED) colors.positive else colors.secondaryLabel,
+                                modifier = Modifier.padding(top = Spacing.xs),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (state.unrecognized.isEmpty()) return@ScreenScaffold
         item(key = "intro") {
             Text(
                 text = "Regístralos a mano o enséñale a la app: con una regla, los avisos como ese se leen solos desde ahora.",

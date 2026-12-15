@@ -44,12 +44,14 @@ class PaymentNotificationListener : NotificationListenerService() {
 
         val extras = notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+        val body = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
             ?.toString()
             ?.takeIf { it.isNotBlank() }
 
         val packageName = sbn.packageName
-        if (text == null) return
+        // Algunos avisos traen el monto solo en el título, o el texto repartido en líneas.
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString(" ") { it.toString() }?.takeIf { it.isNotBlank() }
+        val text = body ?: lines ?: title?.takeIf { MovementParser.containsAmount(it) } ?: return
 
         val postedAt = sbn.postTime
         scope.launch {

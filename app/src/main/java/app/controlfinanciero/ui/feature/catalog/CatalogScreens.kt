@@ -48,7 +48,11 @@ import app.controlfinanciero.data.db.CategoryKind
 import app.controlfinanciero.data.db.TxType
 import app.controlfinanciero.ui.feature.editor.EditorRequest
 import app.controlfinanciero.domain.CategoryTree
+import app.controlfinanciero.domain.Budgets
 import app.controlfinanciero.domain.Ledger
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import app.controlfinanciero.ui.designsystem.AppIcons
 import app.controlfinanciero.ui.designsystem.AppSheet
 import app.controlfinanciero.ui.designsystem.AppTextField
@@ -79,7 +83,8 @@ import kotlinx.coroutines.launch
 import java.time.YearMonth
 import javax.inject.Inject
 
-data class BudgetLine(val category: CategoryEntity, val limitCents: Long?, val spentCents: Long)
+/** [children]: subcategorías cuyo gasto también cuenta para el tope. */
+data class BudgetLine(val category: CategoryEntity, val limitCents: Long?, val spentCents: Long, val children: List<String> = emptyList())
 
 data class CatalogState(
     val loading: Boolean = true,
@@ -87,6 +92,9 @@ data class CatalogState(
     val archivedAccounts: List<AccountEntity> = emptyList(),
     val categories: List<CategoryEntity> = emptyList(),
     val budgets: List<BudgetLine> = emptyList(),
+    /** Gastado o recibido este mes en cada categoría (sin sumar subcategorías) y cuántos movimientos tiene en total. */
+    val monthByCategory: Map<Long, Long> = emptyMap(),
+    val usesByCategory: Map<Long, Int> = emptyMap(),
 )
 
 @HiltViewModel
@@ -107,7 +115,23 @@ class CatalogViewModel @Inject constructor(private val repository: FinanceReposi
             categories = categories,
             // El tope va en la categoría principal y cuenta también lo de sus subcategorías.
             budgets = categories.filter { it.kind == CategoryKind.EXPENSE && !it.archived && it.parentId == null }
-                .map { BudgetLine(it, limits[it.id], spent[it.id] ?: 0L) },
+                .map { root ->
+                    BudgetLine(root, limits[root.id], spent[root.id] ?: 0L, categories.filter { it.parentId == root.id && !it.archived }.map { it.name })
+                }
+                // Primero lo que pide atención: pasados, cerca del tope, con tope y al final sin tope.
+                .sortedBy { line ->
+                    when {
+                        line.limitCents == null -> 3
+                        Budgets.level(line.spentCents, line.limitCents) == 100 -> 0
+                        Budgets.level(line.spentCents, line.limitCents) == 80 -> 1
+                        else -> 2
+                    }
+                },
+            monthByCategory = YearMonth.now().let { month ->
+                val own = Ledger.monthSummary(txs, month).byCategory + Ledger.monthSummary(txs, month, TxType.INCOME).byCategory
+                own.entries.mapNotNull { (id, cents) -> id?.let { it to cents } }.toMap()
+            },
+            usesByCategory = txs.mapNotNull { it.categoryId }.groupingBy { it }.eachCount(),
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogState())
 
@@ -117,6 +141,7 @@ class CatalogViewModel @Inject constructor(private val repository: FinanceReposi
     fun restoreAccount(account: AccountEntity) = viewModelScope.launch { repository.saveAccount(account.copy(archived = false)) }
     fun saveCategory(category: CategoryEntity) = viewModelScope.launch { repository.saveCategory(category) }
     fun deleteCategory(id: Long) = viewModelScope.launch { repository.deleteCategory(id) }
+    fun moveCategory(id: Long, up: Boolean) = viewModelScope.launch { repository.moveCategory(id, up) }
     fun setBudget(categoryId: Long, limitCents: Long?) = viewModelScope.launch { repository.setBudget(categoryId, limitCents) }
 }
 
@@ -429,6 +454,14 @@ fun CategoriesScreen(onBack: () -> Unit, viewModel: CatalogViewModel = hiltViewM
                             modifier = if (parent != null) Modifier.padding(start = Spacing.xl) else Modifier,
                             subtitle = parent?.let { "Dentro de ${it.name}" },
                             leading = { IconBadge(AppIcons.category(category.icon), Color(category.color)) },
+                            trailing = {
+                                val cents = state.monthByCategory[category.id] ?: 0L
+                                Text(
+                                    text = if (cents > 0) Money.formatRounded(cents) else "—",
+                                    style = Type.moneySmall,
+                                    color = if (cents > 0) colors.secondaryLabel else colors.tertiaryLabel,
+                                )
+                            },
                             showChevron = true,
                             divider = index < list.lastIndex,
                             onClick = { editing = category },
@@ -440,7 +473,15 @@ fun CategoriesScreen(onBack: () -> Unit, viewModel: CatalogViewModel = hiltViewM
     }
 
     editing?.let { category ->
-        CategorySheet(category, state.categories, onDismiss = { editing = null }, onSave = viewModel::saveCategory, onDelete = viewModel::deleteCategory)
+        CategorySheet(
+            category,
+            state.categories,
+            uses = state.usesByCategory[category.id] ?: 0,
+            onDismiss = { editing = null },
+            onSave = viewModel::saveCategory,
+            onDelete = viewModel::deleteCategory,
+            onMove = viewModel::moveCategory,
+        )
     }
 }
 
@@ -450,11 +491,14 @@ private fun CategorySheet(
     initial: CategoryEntity,
     all: List<CategoryEntity>,
     onDismiss: () -> Unit,
+    uses: Int,
     onSave: (CategoryEntity) -> Unit,
     onDelete: (Long) -> Unit,
+    onMove: (Long, Boolean) -> Unit,
 ) {
     val isNew = initial.id == 0L
     val colors = Ui.colors
+    var confirmDelete by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(initial.name) }
     var kind by remember { mutableStateOf(initial.kind) }
     var icon by remember { mutableStateOf(initial.icon) }
@@ -508,11 +552,32 @@ private fun CategorySheet(
             close()
         }
         if (!isNew) {
-            TextAction("Eliminar categoría", color = colors.negative) {
-                onDelete(initial.id)
-                close()
+            Row(Modifier.fillMaxWidth()) {
+                TextAction("Subir en la lista", Modifier.weight(1f), color = colors.secondaryLabel) { onMove(initial.id, true) }
+                TextAction("Bajar en la lista", Modifier.weight(1f), color = colors.secondaryLabel) { onMove(initial.id, false) }
             }
-            Footnote("Sus movimientos no se borran: quedan sin categoría.")
+            TextAction("Eliminar categoría", color = colors.negative) { confirmDelete = true }
+            Footnote("El orden de esta lista es el mismo en que aparecen al anotar un movimiento.")
+        }
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("¿Eliminar \"${initial.name}\"?") },
+                text = {
+                    Text(
+                        (if (uses == 0) "No tiene movimientos." else if (uses == 1) "1 movimiento quedará sin categoría." else "$uses movimientos quedarán sin categoría.") +
+                            " También se borra su tope y lo aprendido para sus comercios.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        onDelete(initial.id)
+                        close()
+                    }) { Text("Eliminar", color = colors.negative) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } },
+            )
         }
     }
 }
@@ -525,7 +590,12 @@ fun BudgetsScreen(onBack: () -> Unit, viewModel: CatalogViewModel = hiltViewMode
     val colors = Ui.colors
     var editing by remember { mutableStateOf<BudgetLine?>(null) }
 
-    ScreenScaffold(title = "Presupuestos", onBack = onBack) {
+    ScreenScaffold(
+        title = "Presupuestos",
+        onBack = onBack,
+        help = "Un tope es lo máximo que quieres gastar al mes en una categoría. Cuenta también lo de sus subcategorías.\n\n" +
+            "La app avisa al llegar al 80 % y al pasarlo. Primero aparecen las categorías que ya se pasaron o están cerca.",
+    ) {
         item(key = "intro") {
             Text(
                 text = "Pon un tope mensual a las categorías que quieras controlar. Toca una para definirlo.",
@@ -553,9 +623,19 @@ fun BudgetsScreen(onBack: () -> Unit, viewModel: CatalogViewModel = hiltViewMode
                                 color = if (line.limitCents == null) colors.tertiaryLabel else colors.label,
                             )
                         }
+                        if (line.children.isNotEmpty()) {
+                            Text(
+                                text = "Incluye ${line.children.joinToString(", ")}",
+                                style = Type.caption,
+                                color = colors.secondaryLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 32.dp + Spacing.md, top = 2.dp),
+                            )
+                        }
                         if (line.limitCents != null) {
                             val over = line.spentCents > line.limitCents
-                            val near = !over && line.spentCents * 100 >= line.limitCents * 85
+                            val near = !over && Budgets.level(line.spentCents, line.limitCents) == 80
                             Spacer(Modifier.height(Spacing.md))
                             ProgressTrack(
                                 fraction = line.spentCents.toFloat() / line.limitCents,

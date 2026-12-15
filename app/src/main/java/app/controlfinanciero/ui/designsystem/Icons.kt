@@ -32,6 +32,23 @@ import androidx.compose.material.icons.rounded.Store
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Work
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.LocalTaxi
+import androidx.compose.material.icons.rounded.DirectionsBus
+import androidx.compose.material.icons.rounded.Fastfood
+import androidx.compose.material.icons.rounded.LocalPharmacy
+import androidx.compose.material.icons.rounded.Spa
+import androidx.compose.material.icons.rounded.SportsSoccer
+import androidx.compose.material.icons.rounded.ChildCare
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Celebration
+import androidx.compose.material.icons.rounded.Construction
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.LocalBar
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.LocalLaundryService
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.controlfinanciero.data.db.AccountType
 
@@ -63,6 +80,23 @@ object AppIcons {
         "store" to Icons.Rounded.Store,
         "swap" to Icons.Rounded.SwapHoriz,
         "savings" to Icons.Rounded.Savings,
+        "water" to Icons.Rounded.WaterDrop,
+        "tv" to Icons.Rounded.Tv,
+        "taxi" to Icons.Rounded.LocalTaxi,
+        "bus" to Icons.Rounded.DirectionsBus,
+        "fastfood" to Icons.Rounded.Fastfood,
+        "pharmacy" to Icons.Rounded.LocalPharmacy,
+        "spa" to Icons.Rounded.Spa,
+        "sports" to Icons.Rounded.SportsSoccer,
+        "baby" to Icons.Rounded.ChildCare,
+        "receipt" to Icons.Rounded.ReceiptLong,
+        "party" to Icons.Rounded.Celebration,
+        "construction" to Icons.Rounded.Construction,
+        "book" to Icons.Rounded.MenuBook,
+        "bar" to Icons.Rounded.LocalBar,
+        "computer" to Icons.Rounded.Computer,
+        "haircut" to Icons.Rounded.ContentCut,
+        "laundry" to Icons.Rounded.LocalLaundryService,
         "more" to Icons.Rounded.MoreHoriz,
     )
 

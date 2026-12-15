@@ -107,6 +107,7 @@ object Ledger {
         val byCategory = HashMap<Long?, Long>()
         for (tx in txs) {
             if (tx.status != TxStatus.CONFIRMED || tx.occurredAt < from || tx.occurredAt >= to) continue
+            if (isAdjustment(tx)) continue
             when (tx.type) {
                 TxType.INCOME -> income += tx.amountCents
                 TxType.EXPENSE -> expense += tx.amountCents
@@ -116,6 +117,15 @@ object Ledger {
         }
         return MonthSummary(income, expense, byCategory)
     }
+
+    /**
+     * Corrección de saldo hecha al cuadrar con el banco: mueve el saldo de la cuenta, pero no es
+     * plata que se ganó ni se gastó, así que no entra en los totales del mes ni en los consejos.
+     */
+    fun isAdjustment(tx: TransactionEntity): Boolean =
+        tx.type != TxType.TRANSFER && tx.categoryId == null && tx.merchant == ADJUSTMENT
+
+    const val ADJUSTMENT = "Ajuste de saldo"
 
     /** Categorías ordenadas de mayor a menor gasto, con su proporción del total. */
     fun categoryBreakdown(summary: MonthSummary, categories: List<CategoryEntity>): List<CategorySpend> {

@@ -17,6 +17,7 @@ import app.controlfinanciero.data.db.MerchantRuleEntity
 import app.controlfinanciero.data.db.PlaceEntity
 import app.controlfinanciero.data.db.TripEntity
 import app.controlfinanciero.domain.GeoPoint
+import app.controlfinanciero.data.db.RawNotificationEntity
 import app.controlfinanciero.data.db.RawStatus
 import app.controlfinanciero.data.db.TransactionEntity
 import app.controlfinanciero.data.db.TxSource
@@ -70,6 +71,16 @@ class FinanceRepository @Inject constructor(
 
     /** Crea las subcategorías de "Servicios" (Internet, Celular, Luz…) si esa categoría existe y aún no tiene. */
     suspend fun addServiceCategories() = db.withTransaction {
+        // Agua y Cable nacieron con el ícono de Vivienda y de Ocio; quien no los cambió recibe el propio.
+        for (category in categoryDao.getAll()) {
+            val icon = when {
+                category.parentId == null -> null
+                category.name == "Agua" && category.icon == "home" -> "water"
+                category.name == "Cable y TV" && category.icon == "movie" -> "tv"
+                else -> null
+            }
+            if (icon != null) categoryDao.upsert(category.copy(icon = icon))
+        }
         val all = categoryDao.getAll()
         val services = all.firstOrNull { it.kind == CategoryKind.EXPENSE && it.parentId == null && it.name.equals("Servicios", ignoreCase = true) }
             ?: return@withTransaction
@@ -135,8 +146,23 @@ class FinanceRepository @Inject constructor(
 
     // Categorías
 
-    suspend fun saveCategory(category: CategoryEntity) {
+    suspend fun saveCategory(category: CategoryEntity) = db.withTransaction {
         categoryDao.upsert(category)
+        // El tope va en la categoría principal: al meterla dentro de otra, el suyo quedaría
+        // escondido y contando en los avisos con gasto cero.
+        if (category.id != 0L && category.parentId != null) budgetDao.delete(category.id)
+    }
+
+    /** Sube o baja una categoría entre sus hermanas (mismo tipo y misma categoría principal). */
+    suspend fun moveCategory(id: Long, up: Boolean) = db.withTransaction {
+        val all = categoryDao.getAll()
+        val target = all.firstOrNull { it.id == id } ?: return@withTransaction
+        val siblings = all.filter { it.kind == target.kind && it.parentId == target.parentId }.toMutableList()
+        val from = siblings.indexOfFirst { it.id == id }
+        val to = if (up) from - 1 else from + 1
+        if (to !in siblings.indices) return@withTransaction
+        siblings.add(to, siblings.removeAt(from))
+        siblings.forEachIndexed { index, category -> if (category.sortOrder != index) categoryDao.upsert(category.copy(sortOrder = index)) }
     }
 
     suspend fun deleteCategory(id: Long) = db.withTransaction {
@@ -167,13 +193,28 @@ class FinanceRepository @Inject constructor(
             tx.id
         }
         val merchantKey = tx.merchant?.normalizedKey().orEmpty()
-        if (tx.categoryId != null && merchantKey.length >= 2 && tx.type != TxType.TRANSFER) {
+        // Un número enmascarado ("*** 271") no identifica a nadie: no se aprende categoría por él.
+        if (tx.categoryId != null && merchantKey.count { it.isLetter() } >= 2 && tx.type != TxType.TRANSFER) {
             captureDao.upsertMerchantRule(MerchantRuleEntity(merchantKey, tx.categoryId))
         }
         id
     }
 
-    suspend fun deleteTransaction(id: Long) = txDao.delete(id)
+    /** Categoría que se usó antes para ese comercio o persona, si hay alguna. */
+    suspend fun learnedCategory(merchant: String): Long? {
+        val key = merchant.normalizedKey()
+        if (key.count { it.isLetter() } < 3) return null
+        return app.controlfinanciero.domain.Suggestions.learnedCategory(key, captureDao.getMerchantRules())
+    }
+
+    /** Borra el movimiento y, si era un gasto repartido, lo que otros quedaron debiendo de él. */
+    suspend fun deleteTransaction(id: Long) = db.withTransaction {
+        txDao.getByGroup(id).forEach { if (it.id != id) txDao.delete(it.id) }
+        txDao.delete(id)
+    }
+
+    /** Lo que otros deben de un gasto repartido (las transferencias "Su parte"). */
+    suspend fun linkedTo(id: Long): List<TransactionEntity> = txDao.getByGroup(id).filter { it.id != id }
 
     /**
      * Diferencia con el banco que el usuario no supo explicar: queda como un movimiento visible
@@ -220,38 +261,27 @@ class FinanceRepository @Inject constructor(
         location: GeoPoint? = null,
         /** Consumo captado de un aviso que es esta misma compra: las cuotas lo reemplazan. */
         replaces: TransactionEntity? = null,
+        /** Cuota que cobra el banco (con intereses), si se sabe. */
+        installmentCents: Long? = null,
+        /** La compra, o [owedCents] de ella, fue para esta persona y la tiene que devolver. */
+        owedBy: Long? = null,
+        owedCents: Long = 0,
     ): Long = db.withTransaction {
         @Suppress("NAME_SHADOWING")
         val location = location ?: replaces?.point
-        val planId = planDao.insert(
-            InstallmentPlanEntity(
-                accountId = accountId,
-                categoryId = categoryId,
-                description = description,
-                totalCents = totalCents,
-                installments = installments,
-                firstChargeEpochDay = firstCharge.toEpochDay(),
-            ),
+        val plan = InstallmentPlanEntity(
+            accountId = accountId,
+            categoryId = categoryId,
+            description = description,
+            totalCents = totalCents,
+            installments = installments,
+            firstChargeEpochDay = firstCharge.toEpochDay(),
+            installmentCents = installmentCents?.takeIf { it > 0 },
+            owedByAccountId = owedBy.takeIf { owedCents > 0 },
+            owedCents = if (owedBy == null) 0 else owedCents.coerceIn(0, totalCents),
         )
-        val charges = Installments.schedule(totalCents, installments, firstCharge).mapIndexed { index, (date, cents) ->
-            TransactionEntity(
-                amountCents = cents,
-                type = TxType.EXPENSE,
-                // La primera cuota conserva la hora real de la compra; las demás van a mediodía.
-                occurredAt = if (index == 0 && date == LocalDate.now()) System.currentTimeMillis() else Dates.noon(date),
-                accountId = accountId,
-                categoryId = categoryId,
-                merchant = description,
-                note = note,
-                source = TxSource.INSTALLMENT,
-                status = TxStatus.CONFIRMED,
-                installmentPlanId = planId,
-                installmentNumber = index + 1,
-                // La compra ocurrió una sola vez: solo la primera cuota lleva la ubicación.
-                latitude = location?.latitude.takeIf { index == 0 },
-                longitude = location?.longitude.takeIf { index == 0 },
-            )
-        }
+        val planId = planDao.insert(plan)
+        val charges = planRows(plan.copy(id = planId), fromNumber = 1, note = note, location = location)
         txDao.insertAll(charges)
         if (replaces != null) {
             txDao.delete(replaces.id)
@@ -262,6 +292,77 @@ class FinanceRepository @Inject constructor(
             captureDao.upsertMerchantRule(MerchantRuleEntity(merchantKey, categoryId))
         }
         planId
+    }
+
+    /**
+     * Filas de las cuotas [fromNumber] en adelante de [plan]: un gasto por la parte propia y, si la
+     * compra fue para otra persona, una transferencia de la tarjeta a su cuenta por la suya. Así
+     * su deuda crece cada mes con la cuota, intereses incluidos.
+     */
+    private fun planRows(plan: InstallmentPlanEntity, fromNumber: Int, note: String?, location: GeoPoint?): List<TransactionEntity> {
+        val first = LocalDate.ofEpochDay(plan.firstChargeEpochDay)
+        val rows = mutableListOf<TransactionEntity>()
+        Installments.amounts(plan).forEachIndexed { index, cents ->
+            if (index + 1 < fromNumber) return@forEachIndexed
+            val date = first.plusMonths(index.toLong())
+            val base = TransactionEntity(
+                amountCents = cents,
+                type = TxType.EXPENSE,
+                // La primera cuota conserva la hora real de la compra; las demás van a mediodía.
+                occurredAt = if (index == 0 && date == LocalDate.now()) System.currentTimeMillis() else Dates.noon(date),
+                accountId = plan.accountId,
+                categoryId = plan.categoryId,
+                merchant = plan.description,
+                note = note,
+                source = TxSource.INSTALLMENT,
+                status = TxStatus.CONFIRMED,
+                installmentPlanId = plan.id,
+                installmentNumber = index + 1,
+                // Todas las cuotas llevan el lugar de la compra, para que el mapa muestre dónde se
+                // gastó cada mes; los viajes solo miran la primera.
+                latitude = location?.latitude,
+                longitude = location?.longitude,
+            )
+            val theirs = Installments.owedPart(cents, plan)
+            if (cents - theirs > 0) rows += base.copy(amountCents = cents - theirs)
+            if (theirs > 0) {
+                rows += base.copy(
+                    amountCents = theirs,
+                    type = TxType.TRANSFER,
+                    toAccountId = plan.owedByAccountId,
+                    categoryId = null,
+                    merchant = "Su parte: ${plan.description}".take(60),
+                    latitude = null,
+                    longitude = null,
+                )
+            }
+        }
+        return rows
+    }
+
+    /**
+     * Corrige una compra en cuotas: cuota real del banco, número de cuotas, para quién fue. Solo
+     * se rehacen las cuotas que aún no se cargan, salvo con [includeCharged], que rehace todas.
+     */
+    suspend fun updatePlan(plan: InstallmentPlanEntity, includeCharged: Boolean) = db.withTransaction {
+        val old = txDao.getByPlan(plan.id)
+        val now = System.currentTimeMillis()
+        val kept = if (includeCharged) emptyList() else old.filter { it.occurredAt <= now }
+        val keptNumber = kept.maxOfOrNull { it.installmentNumber ?: 0 } ?: 0
+        val fixed = plan.copy(
+            installments = plan.installments.coerceAtLeast(keptNumber).coerceAtLeast(1),
+            installmentCents = plan.installmentCents?.takeIf { it > 0 },
+            owedByAccountId = plan.owedByAccountId.takeIf { plan.owedCents > 0 },
+            owedCents = if (plan.owedByAccountId == null) 0 else plan.owedCents.coerceIn(0, plan.totalCents),
+        )
+        old.filter { row -> kept.none { it.id == row.id } }.forEach { txDao.delete(it.id) }
+        val sample = old.firstOrNull { it.type == TxType.EXPENSE } ?: old.firstOrNull()
+        txDao.insertAll(planRows(fixed, fromNumber = keptNumber + 1, note = sample?.note, location = sample?.point))
+        // Las cuotas que se conservan toman el nombre y la categoría nuevos.
+        for (row in kept) {
+            if (row.type == TxType.EXPENSE) txDao.update(row.copy(merchant = fixed.description, categoryId = fixed.categoryId))
+        }
+        planDao.update(fixed)
     }
 
     /**
@@ -329,13 +430,66 @@ class FinanceRepository @Inject constructor(
     suspend fun dismissTrip(trip: TripEntity) = db.tripDao().update(trip.copy(dismissed = true))
 
     companion object {
-        const val ADJUSTMENT = "Ajuste de saldo"
+        const val ADJUSTMENT = app.controlfinanciero.domain.Ledger.ADJUSTMENT
         const val RECEIVABLE = "Me deben"
+        private const val TWIN_WINDOW = 5 * 60_000L
     }
 
     // Avisos capturados
 
     /** Descarta un movimiento capturado y marca su aviso como ignorado. */
+    /** Aviso original del que salió un movimiento captado, si aún se conserva. */
+    suspend fun rawOf(tx: TransactionEntity): RawNotificationEntity? = tx.rawNotificationId?.let { captureDao.getRaw(it) }
+
+    /**
+     * Un movimiento captado que en realidad es plata pasada entre cuentas propias: queda como
+     * transferencia confirmada con [otherAccountId]. El aviso gemelo de la otra cuenta (mismo
+     * monto, minutos cerca) se descarta para que no se cuente dos veces.
+     */
+    suspend fun markOwnTransfer(tx: TransactionEntity, otherAccountId: Long) = db.withTransaction {
+        val incoming = tx.type == TxType.INCOME
+        txDao.update(
+            tx.copy(
+                type = TxType.TRANSFER,
+                accountId = if (incoming) otherAccountId else tx.accountId,
+                toAccountId = if (incoming) tx.accountId else otherAccountId,
+                categoryId = null,
+                merchant = null,
+                status = TxStatus.CONFIRMED,
+            ),
+        )
+        val twin = txDao.getAll().firstOrNull {
+            it.id != tx.id && it.status == TxStatus.PENDING && it.amountCents == tx.amountCents && it.type != tx.type &&
+                kotlin.math.abs(it.occurredAt - tx.occurredAt) <= TWIN_WINDOW
+        }
+        if (twin != null) {
+            txDao.delete(twin.id)
+            twin.rawNotificationId?.let { captureDao.updateRaw(it, RawStatus.DUPLICATE, tx.id) }
+        }
+    }
+
+    /**
+     * Un ingreso captado que es el pago de lo que debe [person]: queda como transferencia de su
+     * cuenta, y el nombre del aviso se recuerda para que el próximo pago se reconozca solo.
+     */
+    suspend fun markDebtPayment(tx: TransactionEntity, person: AccountEntity) = db.withTransaction {
+        txDao.update(
+            tx.copy(
+                type = TxType.TRANSFER,
+                accountId = person.id,
+                toAccountId = tx.accountId,
+                categoryId = null,
+                merchant = "Pago de ${person.name}",
+                status = TxStatus.CONFIRMED,
+            ),
+        )
+        val payer = tx.merchant?.trim().orEmpty()
+        // Un nombre de verdad (dos palabras o más): los números enmascarados no identifican a nadie.
+        if (payer.split(' ').count { word -> word.count { it.isLetter() } >= 2 } >= 2) {
+            accountDao.upsert(app.controlfinanciero.domain.People.withAlias(person, payer))
+        }
+    }
+
     suspend fun discardCaptured(tx: TransactionEntity) = db.withTransaction {
         txDao.delete(tx.id)
         tx.rawNotificationId?.let { captureDao.updateRaw(it, RawStatus.IGNORED, null) }

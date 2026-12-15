@@ -65,9 +65,9 @@ object SeedData {
         Triple("Internet", "wifi", 0xFF0A84FF),
         Triple("Celular", "phone", 0xFF30B0C7),
         Triple("Luz", "bolt", 0xFFFFCC00),
-        Triple("Agua", "home", 0xFF64D2FF),
+        Triple("Agua", "water", 0xFF64D2FF),
         Triple("Gas", "fuel", 0xFFFF9500),
-        Triple("Cable y TV", "movie", 0xFFBF5AF2),
+        Triple("Cable y TV", "tv", 0xFFBF5AF2),
     )
 
     /** Fuentes agregadas después de la primera versión; también se suman a instalaciones que ya existen. */

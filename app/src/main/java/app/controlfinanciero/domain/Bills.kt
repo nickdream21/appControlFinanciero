@@ -57,6 +57,17 @@ object Bills {
     }
 
     /**
+     * Pagos de la vuelta del mes que viene que vencen en [withinDays] días o menos. [statuses] solo
+     * mira el mes en curso, así que un pago que vence el 1 nunca avisaba con anticipación.
+     */
+    fun dueEarlyNextMonth(bills: List<BillEntity>, today: LocalDate, withinDays: Long = 3): List<Pair<BillEntity, Long>> {
+        val next = YearMonth.from(today).plusMonths(1)
+        return bills.filter { !it.income && it.paidMonth != next.toString() }
+            .map { it to ChronoUnit.DAYS.between(today, dueDate(it, next)) }
+            .filter { (_, days) -> days in 1..withinDays }
+    }
+
+    /**
      * Día en que se espera el próximo ingreso fijo: el de este mes si aún no llegó ni se pasó su
      * fecha, o el del mes que viene. Null si no hay ingresos fijos.
      */

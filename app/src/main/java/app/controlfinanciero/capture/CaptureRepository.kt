@@ -33,6 +33,7 @@ class CaptureRepository @Inject constructor(
     val sources: Flow<List<CaptureSourceEntity>> = dao.observeSources()
     val rules: Flow<List<ParserRuleEntity>> = dao.observeRules()
     val unrecognized: Flow<List<RawNotificationEntity>> = dao.observeRaw(RawStatus.UNRECOGNIZED)
+    val recent: Flow<List<RawNotificationEntity>> = dao.observeRecentRaw()
 
     suspend fun saveSource(source: CaptureSourceEntity) = dao.upsertSource(source)
 

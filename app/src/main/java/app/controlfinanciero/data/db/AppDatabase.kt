@@ -33,7 +33,7 @@ import javax.crypto.spec.GCMParameterSpec
         BillEntity::class,
         GoalEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -55,6 +55,7 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_4_5 = migration(4, 5)
         val MIGRATION_5_6 = migration(5, 6)
         val MIGRATION_6_7 = migration(6, 7)
+        val MIGRATION_7_8 = migration(7, 8)
 
         private fun migration(from: Int, to: Int) = object : Migration(from, to) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -67,7 +68,7 @@ abstract class AppDatabase : RoomDatabase() {
             val passphrase = DatabaseKey(context).passphrase()
             return Room.databaseBuilder(context, AppDatabase::class.java, "finanzas.db")
                 .openHelperFactory(SupportOpenHelperFactory(passphrase))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
         }
     }

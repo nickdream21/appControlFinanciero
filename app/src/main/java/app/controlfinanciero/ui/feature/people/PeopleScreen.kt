@@ -33,6 +33,8 @@ import app.controlfinanciero.data.FinanceRepository
 import app.controlfinanciero.data.db.AccountEntity
 import app.controlfinanciero.data.db.AccountType
 import app.controlfinanciero.data.db.TxStatus
+import app.controlfinanciero.core.Dates
+import java.time.LocalDate
 import app.controlfinanciero.data.db.TxType
 import app.controlfinanciero.domain.Ledger
 import app.controlfinanciero.domain.People
@@ -77,13 +79,20 @@ data class PeopleState(
     val moneyAccounts: List<AccountEntity> = emptyList(),
     /** Últimos movimientos con cada persona, por id de su cuenta. */
     val history: Map<Long, List<TxRow>> = emptyMap(),
+    /** Lo que cada persona debe devolver para cada vencimiento de tarjeta. */
+    val dues: Map<Long, List<Pair<LocalDate, Long>>> = emptyMap(),
+    /** Cuotas a su nombre que aún no se cargan: todavía no están en su deuda de hoy. */
+    val coming: Map<Long, Long> = emptyMap(),
+    /** Pagos suyos captados que esperan en "Por revisar". */
+    val awaiting: Map<Long, Long> = emptyMap(),
 )
 
 @HiltViewModel
 class PeopleViewModel @Inject constructor(private val repository: FinanceRepository) : ViewModel() {
     val state: StateFlow<PeopleState> = combine(repository.accounts, repository.transactions, repository.categories) { accounts, txs, categories ->
         val now = System.currentTimeMillis()
-        val debts = People.debts(accounts, Ledger.balances(accounts, txs, now))
+        val balances = Ledger.balances(accounts, txs, now)
+        val debts = People.debts(accounts, balances)
         val ids = debts.mapTo(HashSet()) { it.account.id }
         val confirmed = txs.filter { it.status == TxStatus.CONFIRMED && it.occurredAt <= now }
         PeopleState(
@@ -92,6 +101,11 @@ class PeopleViewModel @Inject constructor(private val repository: FinanceReposit
             owedToMeCents = debts.filter { it.balanceCents > 0 }.sumOf { it.balanceCents },
             iOweCents = -debts.filter { it.balanceCents < 0 }.sumOf { it.balanceCents },
             moneyAccounts = accounts.filter { !it.archived && it.type.holdsMoney },
+            dues = People.dues(accounts, txs, balances, LocalDate.now(), now),
+            coming = txs.filter { it.status == TxStatus.CONFIRMED && it.type == TxType.TRANSFER && it.occurredAt > now && it.toAccountId in ids }
+                .groupBy { it.toAccountId!! }.mapValues { (_, list) -> list.sumOf { it.amountCents } },
+            awaiting = txs.filter { it.status == TxStatus.PENDING && it.type == TxType.TRANSFER && it.accountId in ids }
+                .groupBy { it.accountId }.mapValues { (_, list) -> list.sumOf { it.amountCents } },
             history = ids.associateWith { id ->
                 Ledger.rows(confirmed.filter { it.accountId == id || it.toAccountId == id }.take(20), categories, accounts)
             },
@@ -100,6 +114,11 @@ class PeopleViewModel @Inject constructor(private val repository: FinanceReposit
 
     fun settle(person: AccountEntity, moneyAccountId: Long, cents: Long, theyPaid: Boolean) =
         viewModelScope.launch { repository.settleDebt(person, moneyAccountId, cents, theyPaid) }
+
+    fun setAliases(person: AccountEntity, aliases: String) = viewModelScope.launch {
+        val clean = aliases.split(',', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+        repository.saveAccount(person.copy(aliases = clean.ifEmpty { null }))
+    }
 
     fun addPerson(name: String, balanceCents: Long) = viewModelScope.launch {
         repository.saveAccount(
@@ -123,10 +142,14 @@ fun PeopleScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel:
     var adding by remember { mutableStateOf(false) }
     var settling by remember { mutableStateOf<PersonDebt?>(null) }
     var detail by remember { mutableStateOf<Long?>(null) }
+    var showSettled by remember { mutableStateOf(false) }
 
     ScreenScaffold(
         title = "Deudas",
         onBack = onBack,
+        help = "\"Ya me pagó\" y \"Ya le pagué\" registran la transferencia solos. \"Cobrarle\" abre WhatsApp u otra app con el mensaje listo, con el detalle de lo que debe.\n\n" +
+            "Toca a una persona para ver su historial y poner los nombres con que llegan sus pagos por Yape o Plin: así su próximo pago se anota solo.\n\n" +
+            "Si compraste algo con la tarjeta para alguien, anótalo como gasto con \"Compartido entre\" y tu parte (0 si todo es suyo). En cuotas, su deuda sube cada mes con la cuota y aquí ves cuánto te debe dar para cada pago de la tarjeta.",
         actions = {
             IconButton(onClick = { adding = true }) {
                 Icon(Icons.Rounded.Add, contentDescription = "Agregar persona", tint = colors.accent)
@@ -162,12 +185,23 @@ fun PeopleScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel:
             }
         }
         item(key = "people-header") { SectionHeader("Personas") }
-        state.debts.forEach { debt ->
+        // Quien no debe ni tiene cuotas por venir no ocupa lugar: se ve al pedirlo.
+        val settled = state.debts.filter { it.balanceCents == 0L && (state.coming[it.account.id] ?: 0L) == 0L }
+        val shown = if (showSettled || settled.size == state.debts.size) state.debts else state.debts - settled.toSet()
+        shown.forEach { debt ->
             item(key = "person-${debt.account.id}") {
                 GroupCard(Modifier.gutter().padding(bottom = Spacing.md)) {
                     ListRow(
                         title = debt.account.name,
-                        subtitle = debtText(debt),
+                        subtitle = buildList {
+                            add(debtText(debt))
+                            state.coming[debt.account.id]?.takeIf { it > 0 }?.let { add("Faltan cargarse ${Money.format(it)} en cuotas") }
+                            state.dues[debt.account.id]?.takeIf { it.isNotEmpty() }?.let { dues ->
+                                add("Para la tarjeta: " + dues.joinToString(", ") { (due, cents) -> "${Money.format(cents)} al ${Dates.short(due)}" })
+                            }
+                            state.awaiting[debt.account.id]?.takeIf { it > 0 }?.let { add("Hay un pago suyo de ${Money.format(it)} por revisar") }
+                        }.joinToString("\n"),
+                        subtitleLines = 6,
                         leading = { IconBadge(AppIcons.account(AccountType.PERSON), Color(debt.account.color)) },
                         trailing = {
                             Text(
@@ -190,7 +224,18 @@ fun PeopleScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel:
                                 TextAction("Cobrarle", Modifier.weight(1f)) {
                                     val send = Intent(Intent.ACTION_SEND)
                                         .setType("text/plain")
-                                        .putExtra(Intent.EXTRA_TEXT, People.reminderText(debt.account.name, debt.balanceCents))
+                                        .putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            People.reminderText(
+                                                debt.account.name,
+                                                debt.balanceCents,
+                                                // Solo lo que se le anotó (no sus pagos), de lo más reciente a lo más viejo.
+                                                items = state.history[debt.account.id].orEmpty()
+                                                    .filter { it.tx.toAccountId == debt.account.id }
+                                                    .map { (it.tx.merchant ?: "Préstamo").removePrefix("Su parte: ") to it.tx.amountCents },
+                                                dues = state.dues[debt.account.id].orEmpty(),
+                                            ),
+                                        )
                                     context.startActivity(Intent.createChooser(send, "Enviar recordatorio"))
                                 }
                             }
@@ -199,8 +244,16 @@ fun PeopleScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel:
                 }
             }
         }
+        if (settled.isNotEmpty() && settled.size < state.debts.size) {
+            item(key = "settled") {
+                TextAction(
+                    text = if (showSettled) "Ocultar a quienes no deben nada" else if (settled.size == 1) "Ver 1 persona sin deudas" else "Ver ${settled.size} personas sin deudas",
+                    color = colors.secondaryLabel,
+                ) { showSettled = !showSettled }
+            }
+        }
         item(key = "note") {
-            Footnote("\"Ya me pagó\" y \"Ya le pagué\" registran la transferencia solos. \"Cobrarle\" abre WhatsApp u otra app con el mensaje listo. Toca a una persona para ver su historial.")
+            Footnote("Toca a una persona para ver su historial.")
         }
     }
 
@@ -222,6 +275,13 @@ fun PeopleScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel:
                     onEdit(EditorRequest(type = TxType.TRANSFER, accountId = debt.account.id))
                     close()
                 }
+            }
+            Spacer(Modifier.height(Spacing.lg))
+            var aliases by remember(debt.account.id) { mutableStateOf(debt.account.aliases.orEmpty()) }
+            AppTextField(aliases, { aliases = it.take(200) }, "Nombres con que llegan sus pagos")
+            Footnote("Como aparecen en Yape o Plin, separados por coma. Así un pago suyo se anota solo como pago de esta deuda. En un grupo, pon el nombre de cada uno.")
+            if (aliases.trim() != debt.account.aliases.orEmpty()) {
+                TextAction("Guardar nombres") { viewModel.setAliases(debt.account, aliases) }
             }
             Spacer(Modifier.height(Spacing.lg))
             val rows = state.history[debt.account.id].orEmpty()

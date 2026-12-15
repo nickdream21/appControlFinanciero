@@ -134,7 +134,8 @@ class CaptureProcessor @Inject constructor(
                 title = title,
                 text = text,
                 postedAt = postedAt,
-                status = RawStatus.UNRECOGNIZED,
+                // La publicidad se guarda como ignorada: queda en el registro, no en "No reconocidas".
+                status = if (parsed == null && MovementParser.isPromo(text)) RawStatus.IGNORED else RawStatus.UNRECOGNIZED,
             )
             val rawId = dao.insertRaw(raw)
             if (parsed == null) null else materialize(raw.copy(id = rawId), parsed, where)
@@ -212,6 +213,16 @@ class CaptureProcessor @Inject constructor(
             val all = accountDao.getAll()
             val debts = People.debts(all, Ledger.balances(all, txDao.getAll(), raw.postedAt))
             People.debtorFor(parsed.party, debts)?.let { debtor ->
+                // Su pago ya se anotó a mano (se registró al recibirlo): el aviso es el mismo.
+                val twoDays = 2 * 24 * 3_600_000L
+                val entered = txDao.getAll().firstOrNull {
+                    it.type == TxType.TRANSFER && it.accountId == debtor.account.id && it.source == TxSource.MANUAL &&
+                        kotlin.math.abs(it.amountCents - parsed.amountCents) <= 1 && kotlin.math.abs(it.occurredAt - raw.postedAt) <= twoDays
+                }
+                if (entered != null) {
+                    dao.updateRaw(raw.id, RawStatus.DUPLICATE, entered.id)
+                    return null
+                }
                 val txId = txDao.insert(
                     TransactionEntity(
                         amountCents = parsed.amountCents,

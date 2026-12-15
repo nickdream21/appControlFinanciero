@@ -67,7 +67,7 @@ object Insights {
         val groups = LinkedHashMap<String, MutableList<TransactionEntity>>()
         val labels = HashMap<String, String>()
         for (tx in txs) {
-            if (tx.type != TxType.EXPENSE || tx.status != TxStatus.CONFIRMED) continue
+            if (tx.type != TxType.EXPENSE || tx.status != TxStatus.CONFIRMED || Ledger.isAdjustment(tx)) continue
             if (tx.occurredAt < from || tx.occurredAt >= to || tx.amountCents > SMALL_CENTS || tx.installmentPlanId != null) continue
             val merchant = tx.merchant?.trim()?.takeIf { it.isNotEmpty() }
             val key = merchant?.let { "m:" + it.normalizedKey() } ?: "c:${tx.categoryId}"
@@ -102,7 +102,7 @@ object Insights {
         val to = Dates.startOfDay(today.plusDays(1), zone)
         val recent = txs.filter {
             it.type == TxType.EXPENSE && it.status == TxStatus.CONFIRMED && it.occurredAt >= from && it.occurredAt < to &&
-                it.accountId in money && it.categoryId !in fixed && (it.categoryId?.let(parents::get)) !in fixed
+                it.accountId in money && !Ledger.isAdjustment(it) && it.categoryId !in fixed && (it.categoryId?.let(parents::get)) !in fixed
         }
         if (recent.size < 3) return null
         val perDay = recent.sumOf { it.amountCents } / 7

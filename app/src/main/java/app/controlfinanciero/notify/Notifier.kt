@@ -68,7 +68,7 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         )
     }
 
-    fun cardPaymentDue(cardId: Long, cardName: String, amountCents: Long, daysLeft: Long) {
+    fun cardPaymentDue(cardId: Long, cardName: String, amountCents: Long, daysLeft: Long, othersCents: Long = 0) {
         val whenText = when (daysLeft) {
             0L -> "vence hoy"
             1L -> "vence mañana"
@@ -78,7 +78,9 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
             id = ID_REMINDER_BASE + (cardId % 1000).toInt(),
             channel = CHANNEL_REMINDERS,
             title = "Pago de $cardName $whenText",
-            text = "Tienes ${Money.format(amountCents)} por pagar de tu último estado de cuenta.",
+            text = "Tienes ${Money.format(amountCents)} por pagar de tu último estado de cuenta." +
+                // Lo cargado para otros: buen momento para cobrarles.
+                if (othersCents > 0) " De eso te deben devolver ${Money.format(othersCents)}: cóbralo desde Deudas." else "",
             destination = DESTINATION_CARD,
         )
     }

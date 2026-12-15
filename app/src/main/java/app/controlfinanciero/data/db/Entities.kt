@@ -41,6 +41,11 @@ data class AccountEntity(
     val sortOrder: Int = 0,
     /** Parte del saldo que está apartada (una alcancía, plata de otro): no cuenta como libre. */
     @ColumnInfo(defaultValue = "0") val reservedCents: Long = 0,
+    /**
+     * Solo personas: nombres con los que llegan sus pagos, separados por coma ("Ana Ruiz, Luis
+     * Soto" para un grupo). Con ellos un Yape o Plin suyo se reconoce como pago de su deuda.
+     */
+    val aliases: String? = null,
 )
 
 @Serializable
@@ -90,6 +95,11 @@ data class TransactionEntity(
     @ColumnInfo(defaultValue = "0") val tripExcluded: Boolean = false,
     /** Medio por el que salió o entró: "Yape", "Plin", el banco… Ver [app.controlfinanciero.domain.Channels]. */
     val channel: String? = null,
+    /**
+     * Une un gasto con lo que otros deben de él: las transferencias "Su parte" llevan el id del
+     * gasto. Si todo lo deben otros no hay gasto y llevan el id de la primera transferencia.
+     */
+    val groupId: Long? = null,
 )
 
 /** Zona donde se ha gastado: un distrito o localidad, con el centro de sus coordenadas. */
@@ -133,6 +143,14 @@ data class InstallmentPlanEntity(
     /** Fecha de la primera cuota, como día epoch. */
     val firstChargeEpochDay: Long,
     val createdAt: Long = System.currentTimeMillis(),
+    /**
+     * Cuota que cobra el banco, con intereses. Null: el total repartido en partes iguales.
+     * [totalCents] sigue siendo el precio de la compra, que es lo que avisa el banco.
+     */
+    val installmentCents: Long? = null,
+    /** Persona que debe devolver [owedCents] del precio de la compra (la compra fue para ella). */
+    val owedByAccountId: Long? = null,
+    @ColumnInfo(defaultValue = "0") val owedCents: Long = 0,
 )
 
 /** Meta de ahorro: un monto al que se quiere llegar, con lo que ya se guardó para ella. */

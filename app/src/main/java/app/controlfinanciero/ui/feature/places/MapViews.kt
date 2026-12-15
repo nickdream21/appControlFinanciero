@@ -63,7 +63,8 @@ import org.maplibre.geojson.Point
 import kotlin.math.sqrt
 
 /** Burbuja del mapa: un punto, su etiqueta y un peso entre 0 y 1 que define su tamaño. */
-data class MapBubble(val point: GeoPoint, val label: String, val weight: Float)
+/** [color]: color ARGB de la burbuja (la categoría que más pesa en la zona); null usa el de la app. */
+data class MapBubble(val point: GeoPoint, val label: String, val weight: Float, val color: Long? = null)
 
 private const val SOURCE = "gastos"
 // Estilo a color con calles, parques y lugares (restaurantes, hospitales, tiendas) con su ícono y
@@ -132,8 +133,19 @@ private fun rememberMapView(): MapView {
  * que lo acompaña en pantalla tiene la misma información.
  */
 @Composable
-fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier, onBubbleClick: ((Int) -> Unit)? = null) {
+fun SpendMap(
+    bubbles: List<MapBubble>,
+    modifier: Modifier = Modifier,
+    /** Punto al que acercarse (una zona elegida en la lista); null no mueve el mapa. */
+    focus: GeoPoint? = null,
+    /** Cambiarlo vuelve a encuadrar todas las burbujas. */
+    recenter: Int = 0,
+    onBubbleClick: ((Int) -> Unit)? = null,
+) {
     val onClick by rememberUpdatedState(onBubbleClick)
+    // Solo se encuadra de nuevo cuando cambian los puntos, no cuando cambia un monto: así no se
+    // pierde el acercamiento que hizo el usuario.
+    var framed by remember { mutableStateOf<Pair<List<GeoPoint>, Int>?>(null) }
     val colors = Ui.colors
     val mapView = rememberMapView()
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -151,9 +163,9 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier, onBubbleCl
                 loadedStyle.addLayer(
                     CircleLayer("gastos-circulos", SOURCE).withProperties(
                         PropertyFactory.circleRadius(Expression.get("radius")),
-                        PropertyFactory.circleColor(accent),
-                        PropertyFactory.circleOpacity(0.32f),
-                        PropertyFactory.circleStrokeColor(accent),
+                        PropertyFactory.circleColor(Expression.toColor(Expression.get("color"))),
+                        PropertyFactory.circleOpacity(0.36f),
+                        PropertyFactory.circleStrokeColor(Expression.toColor(Expression.get("color"))),
                         PropertyFactory.circleStrokeWidth(2f),
                     ),
                 )
@@ -186,7 +198,7 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier, onBubbleCl
     }
 
     // Vuelve a pintar las burbujas y a encuadrar cuando cambian los datos o termina de cargar el estilo.
-    DisposableEffect(bubbles, style) {
+    DisposableEffect(bubbles, style, recenter) {
         val currentStyle = style
         val currentMap = map
         if (currentStyle != null && currentMap != null && currentStyle.isFullyLoaded) {
@@ -195,19 +207,28 @@ fun SpendMap(bubbles: List<MapBubble>, modifier: Modifier = Modifier, onBubbleCl
                     addNumberProperty("index", index)
                     addNumberProperty("radius", 9f + 27f * sqrt(bubble.weight.coerceIn(0f, 1f)))
                     addStringProperty("label", bubble.label)
+                    addStringProperty("color", "#%06X".format((bubble.color?.toInt() ?: accent) and 0xFFFFFF))
                 }
             }
             currentStyle.getSourceAs<GeoJsonSource>(SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(features))
 
+            val key = bubbles.map { it.point } to recenter
             val points = bubbles.map { LatLng(it.point.latitude, it.point.longitude) }
-            when {
+            if (framed != key) when {
                 points.isEmpty() -> currentMap.moveCamera(CameraUpdateFactory.newLatLngZoom(LIMA, 4.5))
                 points.distinct().size == 1 -> currentMap.moveCamera(CameraUpdateFactory.newLatLngZoom(points.first(), 12.0))
                 else -> runCatching {
                     currentMap.moveCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points).build(), 110))
                 }
             }
+            framed = key
         }
+        onDispose { }
+    }
+
+    DisposableEffect(focus, map) {
+        val target = focus
+        if (target != null) map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(target.latitude, target.longitude), 13.5))
         onDispose { }
     }
 
@@ -227,6 +248,8 @@ fun MapPointPicker(
     onDismiss: () -> Unit,
     /** Si se da, tocar un local del mapa (restaurante, tienda) lo elige y entrega su nombre. */
     onPickPlace: ((String) -> Unit)? = null,
+    /** Dónde abrir el mapa si no hay [initial]: la ciudad base o el último gasto con lugar. */
+    fallback: GeoPoint? = null,
 ) {
     val colors = Ui.colors
     var placeName by remember { mutableStateOf<String?>(null) }
@@ -239,8 +262,10 @@ fun MapPointPicker(
             mapView.getMapAsync { loaded ->
                 loaded.uiSettings.isRotateGesturesEnabled = false
                 loaded.uiSettings.isTiltGesturesEnabled = false
-                val start = initial?.let { LatLng(it.latitude, it.longitude) } ?: LIMA
-                loaded.moveCamera(CameraUpdateFactory.newLatLngZoom(start, if (initial != null) 16.5 else 11.0))
+                // Sin punto previo se abre cerca de donde el usuario se mueve, no siempre en Lima.
+                val near = initial ?: fallback
+                val start = near?.let { LatLng(it.latitude, it.longitude) } ?: LIMA
+                loaded.moveCamera(CameraUpdateFactory.newLatLngZoom(start, if (initial != null) 16.5 else if (fallback != null) 13.0 else 11.0))
                 loaded.setStyle(Style.Builder().fromUri(styleUrl)) { useLocalNames(it) }
                 if (onPickPlace != null) {
                     loaded.addOnMapClickListener { where ->

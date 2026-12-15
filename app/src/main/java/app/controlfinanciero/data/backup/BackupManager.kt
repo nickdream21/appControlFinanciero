@@ -1,5 +1,6 @@
 package app.controlfinanciero.data.backup
 
+import kotlinx.coroutines.flow.first
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
@@ -46,9 +47,15 @@ data class BackupData(
     val bills: List<BillEntity> = emptyList(),
     // Desde la versión 4.
     val goals: List<GoalEntity> = emptyList(),
+    // Desde la versión 5: ajustes que cuesta volver a poner. Sin el nombre, tras restaurar se
+    // dejaban de reconocer los traspasos entre cuentas propias.
+    val ownerName: String? = null,
+    val homeLatitude: Double? = null,
+    val homeLongitude: Double? = null,
+    val homeName: String? = null,
 ) {
     companion object {
-        const val CURRENT_VERSION = 4
+        const val CURRENT_VERSION = 5
     }
 }
 
@@ -58,6 +65,7 @@ class BackupException(message: String) : Exception(message)
 class BackupManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val db: AppDatabase,
+    private val settings: app.controlfinanciero.data.SettingsStore,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -87,6 +95,10 @@ class BackupManager @Inject constructor(
         }
         if (data.version > BackupData.CURRENT_VERSION) throw BackupException("El backup es de una versión más nueva de la app.")
         restore(data)
+        data.ownerName?.let { settings.setOwnerName(it) }
+        if (data.homeLatitude != null && data.homeLongitude != null) {
+            settings.setHome(app.controlfinanciero.domain.GeoPoint(data.homeLatitude, data.homeLongitude), data.homeName)
+        }
         data.transactions.size
     }
 
@@ -136,6 +148,7 @@ class BackupManager @Inject constructor(
     }
 
     private suspend fun snapshot(): BackupData = db.withTransaction {
+        val current = settings.settings.first()
         BackupData(
             exportedAt = System.currentTimeMillis(),
             accounts = db.accountDao().getAll(),
@@ -150,6 +163,10 @@ class BackupManager @Inject constructor(
             trips = db.tripDao().getAll(),
             bills = db.billDao().getAll(),
             goals = db.goalDao().getAll(),
+            ownerName = current.ownerName.ifBlank { null },
+            homeLatitude = current.home?.latitude,
+            homeLongitude = current.home?.longitude,
+            homeName = current.homeName,
         )
     }
 

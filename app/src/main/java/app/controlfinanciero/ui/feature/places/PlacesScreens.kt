@@ -114,13 +114,12 @@ data class PlacesState(
     /** Categorías principales con gastos ubicados este mes, para filtrar. */
     val categories: List<app.controlfinanciero.data.db.CategoryEntity> = emptyList(),
     val categoryId: Long? = null,
+    /** Burbujas del mapa, una por zona, del color de la categoría en que más se gastó ahí. */
+    val bubbles: List<MapBubble> = emptyList(),
+    /** Gastos del mes que no están en ninguna zona: sin coordenadas o sin nombre todavía. */
+    val unlocated: List<TxRow> = emptyList(),
 ) {
     val canGoForward: Boolean get() = month < YearMonth.now()
-    val bubbles: List<MapBubble>
-        get() {
-            val max = spends.maxOfOrNull { it.cents } ?: return emptyList()
-            return spends.map { MapBubble(it.place.point, "${it.place.name}\n${Money.formatRounded(it.cents)}", it.cents.toFloat() / max) }
-        }
 }
 
 @HiltViewModel
@@ -149,6 +148,9 @@ class PlacesViewModel @Inject constructor(repository: FinanceRepository, setting
         val expenses = if (selected == null) ofMonth else ofMonth.filter { root(it.categoryId) == selected }
         val spends = Trips.byPlace(expenses, catalog.places)
         val located = spends.sumOf { it.cents }
+        val colorOf = catalog.categories.associate { it.id to it.color }
+        val max = spends.maxOfOrNull { it.cents } ?: 1L
+        val byPlace = expenses.filter { it.placeId != null }.groupBy { it.placeId!! }
         PlacesState(
             loading = false,
             month = month,
@@ -161,6 +163,16 @@ class PlacesViewModel @Inject constructor(repository: FinanceRepository, setting
             locationEnabled = catalog.settings.locationEnabled,
             categories = catalog.categories.filter { it.id in present },
             categoryId = selected,
+            bubbles = spends.map { spend ->
+                val top = byPlace[spend.place.id].orEmpty().groupBy { root(it.categoryId) }
+                    .maxByOrNull { (_, list) -> list.sumOf { it.amountCents } }?.key
+                MapBubble(spend.center, "${spend.place.name}\n${Money.formatRounded(spend.cents)}", spend.cents.toFloat() / max, top?.let(colorOf::get))
+            },
+            unlocated = Ledger.rows(
+                expenses.filter { tx -> tx.placeId == null || spends.none { it.place.id == tx.placeId } }.sortedByDescending { it.amountCents },
+                catalog.categories,
+                catalog.accounts,
+            ),
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlacesState())
 
@@ -185,6 +197,9 @@ fun PlacesScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
     var selected by remember { mutableStateOf<PlaceSpend?>(null) }
+    var focus by remember { mutableStateOf<GeoPoint?>(null) }
+    var recenter by remember { mutableStateOf(0) }
+    var showUnlocated by remember { mutableStateOf(false) }
 
     ScreenScaffold(title = "Dónde gastas", onBack = onBack) {
         item(key = "month") {
@@ -234,8 +249,16 @@ fun PlacesScreen(
             SpendMap(
                 state.bubbles,
                 Modifier.gutter().padding(top = Spacing.sm).fillMaxWidth().height(300.dp),
+                focus = focus,
+                recenter = recenter,
                 onBubbleClick = { index -> state.spends.getOrNull(index)?.let { selected = it } },
             )
+            if (state.spends.size > 1) {
+                TextAction("Ver todas las zonas", color = colors.secondaryLabel) {
+                    focus = null
+                    recenter++
+                }
+            }
         }
         item(key = "list-header") { SectionHeader("Por zona") }
         item(key = "list") {
@@ -252,25 +275,82 @@ fun PlacesScreen(
                         trailing = { Text(Money.format(spend.cents), style = Type.money, color = colors.label) },
                         showChevron = true,
                         divider = index < state.spends.lastIndex,
-                        onClick = { selected = spend },
+                        onClick = {
+                            // Acerca el mapa a la zona y abre sus gastos.
+                            focus = spend.center
+                            selected = spend
+                        },
                     )
                 }
             }
-            if (state.unlocatedCents > 0) {
-                Footnote("Además, ${Money.format(state.unlocatedCents)} en gastos de este mes no tienen ubicación.")
+            if (state.unlocated.isNotEmpty()) {
+                GroupCard(Modifier.gutter().padding(top = Spacing.md)) {
+                    ListRow(
+                        title = "${Money.format(state.unlocatedCents)} fuera del mapa",
+                        subtitle = (if (state.unlocated.size == 1) "1 gasto" else "${state.unlocated.size} gastos") +
+                            " de este mes sin lugar. Toca para ponerles dónde fueron.",
+                        leading = { IconBadge(Icons.Rounded.LocationOn, colors.secondaryLabel) },
+                        showChevron = true,
+                        onClick = { showUnlocated = true },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showUnlocated) {
+        AppSheet(onDismiss = { showUnlocated = false }, title = "Gastos sin lugar") { close ->
+            Text(
+                text = "Abre uno y toca \"Lugar\" para marcarlo en el mapa. Los que ya tienen el punto guardado reciben el nombre de su zona cuando hay conexión.",
+                style = Type.subhead,
+                color = colors.secondaryLabel,
+                modifier = Modifier.padding(bottom = Spacing.md),
+            )
+            GroupCard {
+                state.unlocated.forEachIndexed { index, row ->
+                    TxRowItem(row, divider = index < state.unlocated.lastIndex) {
+                        close()
+                        onEdit(EditorRequest(txId = row.tx.id))
+                    }
+                }
             }
         }
     }
 
     selected?.let { spend ->
         AppSheet(onDismiss = { selected = null }, title = spend.place.name) { close ->
+            val rows = state.rowsByPlace[spend.place.id].orEmpty()
+            val last = rows.maxOfOrNull { it.tx.occurredAt }
             Text(
                 text = "${Money.format(spend.cents)} en ${Dates.monthLabel(state.month).lowercase(Dates.locale)}",
+                style = Type.headline,
+                color = colors.label,
+            )
+            Text(
+                text = listOfNotNull(
+                    if (spend.count == 1) "1 gasto" else "${spend.count} gastos de ${Money.format(spend.cents / spend.count)} en promedio",
+                    last?.let { "el último, ${Dates.dayLabel(Dates.toDate(it)).lowercase(Dates.locale)}" },
+                ).joinToString(" · "),
                 style = Type.subhead,
                 color = colors.secondaryLabel,
-                modifier = Modifier.padding(bottom = Spacing.md),
+                modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.md),
             )
-            val rows = state.rowsByPlace[spend.place.id].orEmpty()
+            // Los locales donde más se gastó dentro de la zona.
+            val byMerchant = rows.filter { !it.tx.merchant.isNullOrBlank() }.groupBy { it.tx.merchant!!.trim() }
+                .map { (name, list) -> Triple(name, list.size, list.sumOf { it.tx.amountCents }) }
+                .sortedByDescending { it.third }.take(4)
+            if (byMerchant.size > 1) {
+                GroupCard(Modifier.padding(bottom = Spacing.md)) {
+                    byMerchant.forEachIndexed { index, (name, times, cents) ->
+                        ListRow(
+                            title = name,
+                            subtitle = if (times == 1) "1 vez" else "$times veces",
+                            trailing = { Text(Money.format(cents), style = Type.moneySmall, color = colors.label) },
+                            divider = index < byMerchant.lastIndex,
+                        )
+                    }
+                }
+            }
             GroupCard {
                 rows.forEachIndexed { index, row ->
                     TxRowItem(row, divider = index < rows.lastIndex) {

@@ -87,14 +87,28 @@ class PlaceResolver @Inject constructor(
         val spends = db.transactionDao().getAll().mapNotNull { tx ->
             val point = tx.point ?: return@mapNotNull null
             if (tx.type != TxType.EXPENSE || tx.status != TxStatus.CONFIRMED) return@mapNotNull null
+            // Las cuotas siguientes llevan el lugar de la compra, pero ese día no se estuvo allí.
+            if ((tx.installmentNumber ?: 1) > 1) return@mapNotNull null
             LocatedSpend(Dates.toDate(tx.occurredAt).toEpochDay(), point, tx.placeId?.let(cityByPlace::get), tx.amountCents)
         }
         db.withTransaction {
             val tripDao = db.tripDao()
             val kept = tripDao.getAll().filter { it.edited || it.dismissed }
             val detected = Trips.detect(spends, home, blocked = kept.map { it.startEpochDay..it.endEpochDay })
-            tripDao.deleteAutomatic()
-            tripDao.insertAll(detected.map { TripEntity(name = it.name, startEpochDay = it.startEpochDay, endEpochDay = it.endEpochDay) })
+            // Los que siguen existiendo conservan su id: borrarlos y recrearlos dejaba en blanco la
+            // pantalla del viaje que estuviera abierta.
+            val automatic = tripDao.getAll().filter { !it.edited && !it.dismissed }.toMutableList()
+            for (trip in detected) {
+                val same = automatic.firstOrNull { it.startEpochDay <= trip.endEpochDay && trip.startEpochDay <= it.endEpochDay }
+                if (same == null) {
+                    tripDao.insert(TripEntity(name = trip.name, startEpochDay = trip.startEpochDay, endEpochDay = trip.endEpochDay))
+                } else {
+                    automatic.remove(same)
+                    val updated = same.copy(name = trip.name, startEpochDay = trip.startEpochDay, endEpochDay = trip.endEpochDay)
+                    if (updated != same) tripDao.update(updated)
+                }
+            }
+            if (automatic.isNotEmpty()) tripDao.deleteByIds(automatic.map { it.id })
         }
     }
 

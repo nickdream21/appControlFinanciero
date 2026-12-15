@@ -37,6 +37,14 @@ object Dates {
         else -> dayFormat.format(date).replaceFirstChar { it.titlecase(locale) }
     }
 
+    private val timeFormat = DateTimeFormatter.ofPattern("h:mm a", locale)
+
+    /** "14 dic · 4:14 p. m." */
+    fun shortWithTime(millis: Long, zone: ZoneId = zone()): String {
+        val at = Instant.ofEpochMilli(millis).atZone(zone)
+        return "${short(at.toLocalDate())} · ${timeFormat.format(at)}"
+    }
+
     fun short(date: LocalDate): String = shortFormat.format(date).removeSuffix(".")
 
     fun monthLabel(month: YearMonth): String =

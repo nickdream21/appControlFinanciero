@@ -60,6 +60,7 @@ data class AdviceInput(
  */
 object Advisor {
     private const val SOLES_50 = 5_000L
+    private const val SOLES_5 = 500L
 
     fun advise(input: AdviceInput): List<Advice> = buildList {
         val parents = CategoryTree.parents(input.categories)
@@ -290,14 +291,40 @@ object Advisor {
             input.accounts, input.txs, input.bills, parents, input.today, input.now, input.zone,
             goalsCents = input.goals.sumOf { it.savedCents },
         )
-        val pace = Insights.pace(freedom, input.accounts, input.txs, input.bills, parents, input.today, input.zone) ?: return
         val until = if (freedom.untilIsIncome) "tu próximo ingreso" else "fin de mes"
+        if (freedom.freeCents <= 0) {
+            // Solo vale avisar si hay plata y aun así no alcanza; sin cuentas no hay nada que decir.
+            if (freedom.freeCents < 0) {
+                add(
+                    Advice(
+                        AdviceKind.AVOID, 74,
+                        "Lo comprometido supera lo que tienes por ${Money.format(-freedom.freeCents)}",
+                        "Entre pagos fijos, tarjeta y lo apartado ya está repartido más de lo que hay en tus cuentas hasta $until. " +
+                            "Evita gastos nuevos y revisa qué pago se puede mover.",
+                        AdviceTarget.BILLS,
+                    ),
+                )
+            }
+            return
+        }
+        val pace = Insights.pace(freedom, input.accounts, input.txs, input.bills, parents, input.today, input.zone) ?: return
+        val whenOut = when (ChronoUnit.DAYS.between(input.today, pace.runsOut)) {
+            0L -> "hoy"
+            1L -> "mañana"
+            else -> "el ${Dates.short(pace.runsOut)}"
+        }
+        // Con muy poco libre, un tope por día de céntimos no sirve: se dice lo que hay.
+        val advice = if (freedom.perDayCents < SOLES_5) {
+            "Deja solo lo imprescindible hasta $until."
+        } else {
+            "Para llegar, gasta como máximo ${Money.format(freedom.perDayCents)} por día."
+        }
         add(
             Advice(
                 AdviceKind.AVOID, 72,
-                "A este ritmo lo libre se acaba el ${Dates.short(pace.runsOut)}",
+                "A este ritmo lo libre se acaba $whenOut",
                 "Esta semana gastaste ${Money.format(pace.perDayCents)} por día y te quedan ${Money.format(freedom.freeCents)} libres: " +
-                    "se acabarían ${pace.daysShort} días antes de $until. Para llegar, gasta como máximo ${Money.format(freedom.perDayCents)} por día.",
+                    "se acabarían ${pace.daysShort} días antes de $until. $advice",
                 AdviceTarget.TRANSACTIONS,
             ),
         )

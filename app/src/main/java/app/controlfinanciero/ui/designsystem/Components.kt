@@ -1,5 +1,6 @@
 package app.controlfinanciero.ui.designsystem
 
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -117,9 +118,19 @@ fun ScreenScaffold(
     title: String,
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
+    /** Explicación de la pantalla: aparece tras un botón "?" en vez de ocupar lugar al pie. */
+    help: String? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val colors = Ui.colors
+    var showHelp by remember { mutableStateOf(false) }
+    if (showHelp && help != null) {
+        AppSheet(onDismiss = { showHelp = false }, title = "Cómo funciona") { _ ->
+            help.split("\n\n").forEach { paragraph ->
+                Text(paragraph, style = Type.body, color = colors.label, modifier = Modifier.padding(bottom = Spacing.md))
+            }
+        }
+    }
     val listState = rememberLazyListState()
     val collapsed by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 56 }
@@ -162,7 +173,14 @@ fun ScreenScaffold(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp).alpha(barAlpha),
                 )
-                Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically, content = actions)
+                Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
+                    if (help != null) {
+                        IconButton(onClick = { showHelp = true }) {
+                            Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = "Cómo funciona esta pantalla", tint = colors.accent)
+                        }
+                    }
+                    actions()
+                }
             }
             Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.separator.copy(alpha = colors.separator.alpha * barAlpha)))
         }
@@ -311,6 +329,7 @@ fun TxRowItem(row: TxRow, divider: Boolean, modifier: Modifier = Modifier, onCli
         }
         if (tx.source == TxSource.INSTALLMENT) tx.installmentNumber?.let { add("Cuota $it") }
         if (tx.status == TxStatus.PENDING) add("Por revisar")
+        if (app.controlfinanciero.domain.Ledger.isAdjustment(tx)) add("No cuenta como gasto ni ingreso")
     }.joinToString(" · ")
 
     ListRow(

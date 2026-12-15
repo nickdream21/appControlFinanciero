@@ -1,5 +1,13 @@
 package app.controlfinanciero.ui.feature.analytics
 
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.controlfinanciero.domain.TxRow
+import app.controlfinanciero.data.db.TxStatus
+import app.controlfinanciero.ui.designsystem.AppSheet
+import app.controlfinanciero.ui.designsystem.TxRowItem
+import app.controlfinanciero.ui.feature.editor.EditorRequest
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.ui.platform.LocalContext
 import app.controlfinanciero.report.MonthPdf
@@ -86,6 +94,8 @@ data class AnalyticsState(
     val showIncome: Boolean = false,
     val totalCents: Long = 0,
     val previousCents: Long = 0,
+    /** Día hasta el que se compara con el mes anterior cuando el mes elegido aún no termina. */
+    val partialDay: Int? = null,
     val incomeCents: Long = 0,
     val expenseCents: Long = 0,
     val breakdown: List<CategorySpend> = emptyList(),
@@ -93,9 +103,14 @@ data class AnalyticsState(
     val recurring: List<RecurringCharge> = emptyList(),
     /** Cierre del mes elegido: de aquí salen los gastos hormiga y el PDF. */
     val close: MonthClose? = null,
+    /** Detalle de cada categoría del desglose, por id (null: sin categoría). */
+    val details: Map<Long?, CategoryDetail> = emptyMap(),
 ) {
     val canGoForward: Boolean get() = month < YearMonth.now()
 }
+
+/** Lo que se ve al tocar una categoría: el mes anterior, sus subcategorías y sus movimientos. */
+data class CategoryDetail(val previousCents: Long, val subs: List<Pair<String, Long>>, val rows: List<TxRow>)
 
 @HiltViewModel
 class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : ViewModel() {
@@ -112,7 +127,16 @@ class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : Vi
         val kind = if (showIncome) TxType.INCOME else TxType.EXPENSE
         val parents = CategoryTree.parents(categories)
         val summary = Ledger.monthSummary(txs, month, kind, parents = parents)
-        val previous = Ledger.monthSummary(txs, month.minusMonths(1), kind, parents = parents)
+        // El mes en curso se compara con el anterior hasta el mismo día: medio mes contra uno
+        // entero siempre parecía "50% menos".
+        val today = java.time.LocalDate.now()
+        val partialDay = today.dayOfMonth.takeIf { month == YearMonth.from(today) && it < month.lengthOfMonth() }
+        val previousMonth = month.minusMonths(1)
+        val previousTxs = if (partialDay == null) txs else {
+            val cut = Dates.startOfDay(previousMonth.atDay(minOf(partialDay, previousMonth.lengthOfMonth())).plusDays(1))
+            txs.filter { it.occurredAt < cut }
+        }
+        val previous = Ledger.monthSummary(previousTxs, previousMonth, kind, parents = parents)
         // La ventana de seis meses termina en el mes actual o, si se navega atrás, en el elegido.
         val current = YearMonth.now()
         val windowEnd = if (month.plusMonths(5) < current) month.plusMonths(5) else current
@@ -127,12 +151,30 @@ class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : Vi
             showIncome = showIncome,
             totalCents = if (showIncome) summary.incomeCents else summary.expenseCents,
             previousCents = if (showIncome) previous.incomeCents else previous.expenseCents,
+            partialDay = partialDay,
             incomeCents = summary.incomeCents,
             expenseCents = summary.expenseCents,
             breakdown = Ledger.categoryBreakdown(summary, categories),
             trend = trend,
             recurring = Recurring.detect(txs, LocalDate.now()),
             close = MonthClose.build(month, accounts, categories, txs),
+            details = run {
+                val from = Dates.startOfDay(month.atDay(1))
+                val to = Dates.startOfDay(month.plusMonths(1).atDay(1))
+                val names = categories.associate { it.id to it.name }
+                txs.filter {
+                    it.type == kind && it.status == TxStatus.CONFIRMED && it.occurredAt >= from && it.occurredAt < to && !Ledger.isAdjustment(it)
+                }.groupBy { tx -> tx.categoryId?.let { parents[it] ?: it } }.mapValues { (root, list) ->
+                    CategoryDetail(
+                        previousCents = previous.byCategory[root] ?: 0L,
+                        // Solo vale desglosar si hay algo anotado en una subcategoría.
+                        subs = list.groupBy { it.categoryId }.takeIf { groups -> groups.keys.any { it != root } }.orEmpty()
+                            .map { (id, group) -> (if (id == root) "Sin subcategoría" else names[id] ?: "Otra") to group.sumOf { it.amountCents } }
+                            .sortedByDescending { it.second },
+                        rows = Ledger.rows(list.sortedByDescending { it.amountCents }, categories, accounts),
+                    )
+                }
+            },
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalyticsState())
 
@@ -143,9 +185,63 @@ class AnalyticsViewModel @Inject constructor(repository: FinanceRepository) : Vi
 }
 
 @Composable
-fun AnalyticsScreen(onOpenPlaces: () -> Unit, onOpenTrips: () -> Unit, viewModel: AnalyticsViewModel = hiltViewModel()) {
+fun AnalyticsScreen(
+    onOpenPlaces: () -> Unit,
+    onOpenTrips: () -> Unit,
+    onEdit: (EditorRequest) -> Unit = {},
+    viewModel: AnalyticsViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = Ui.colors
+    var opened by remember { mutableStateOf<CategorySpend?>(null) }
+    opened?.let { spend ->
+        val detail = state.details[spend.category?.id]
+        AppSheet(onDismiss = { opened = null }, title = spend.category?.name ?: "Sin categoría") { close ->
+            val monthName = Dates.monthLabel(state.month).lowercase(Dates.locale)
+            Text("${Money.format(spend.cents)} en $monthName", style = Type.headline, color = colors.label)
+            if (detail != null) {
+                val versus = Dates.monthLabel(state.month.minusMonths(1)).substringBefore(' ').lowercase(Dates.locale) +
+                    (state.partialDay?.let { " hasta el día $it" } ?: "")
+                val diff = spend.cents - detail.previousCents
+                Text(
+                    text = when {
+                        detail.previousCents <= 0 -> "En $versus no hubo nada en esta categoría."
+                        diff == 0L -> "Igual que en $versus."
+                        diff > 0 -> "${Money.format(diff)} más que en $versus (${Money.format(detail.previousCents)})."
+                        else -> "${Money.format(-diff)} menos que en $versus (${Money.format(detail.previousCents)})."
+                    },
+                    style = Type.subhead,
+                    color = if (diff > 0 && detail.previousCents > 0 && !state.showIncome) colors.warning else colors.secondaryLabel,
+                    modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.md),
+                )
+                if (detail.subs.isNotEmpty()) {
+                    GroupCard(Modifier.padding(bottom = Spacing.md)) {
+                        detail.subs.forEachIndexed { index, (name, cents) ->
+                            ListRow(
+                                title = name,
+                                trailing = { Text(Money.format(cents), style = Type.moneySmall, color = colors.label) },
+                                divider = index < detail.subs.lastIndex,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = if (detail.rows.size == 1) "1 movimiento, de mayor a menor" else "${detail.rows.size} movimientos, de mayor a menor",
+                    style = Type.footnote,
+                    color = colors.secondaryLabel,
+                    modifier = Modifier.padding(bottom = Spacing.sm),
+                )
+                GroupCard {
+                    detail.rows.forEachIndexed { index, row ->
+                        TxRowItem(row, divider = index < detail.rows.lastIndex) {
+                            close()
+                            onEdit(EditorRequest(txId = row.tx.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
     val context = LocalContext.current
 
     ScreenScaffold(title = "Análisis") {
@@ -199,8 +295,12 @@ fun AnalyticsScreen(onOpenPlaces: () -> Unit, onOpenTrips: () -> Unit, viewModel
                         modifier = Modifier.padding(Spacing.lg),
                     )
                 } else {
-                    Column(Modifier.padding(Spacing.lg), verticalArrangement = Arrangement.spacedBy(Spacing.lg)) {
-                        state.breakdown.forEach { CategoryBar(it) }
+                    Column(Modifier.padding(vertical = Spacing.sm)) {
+                        state.breakdown.forEach { spend ->
+                            Column(Modifier.fillMaxWidth().clickable { opened = spend }.padding(horizontal = Spacing.lg, vertical = Spacing.sm)) {
+                                CategoryBar(spend)
+                            }
+                        }
                     }
                 }
             }
@@ -294,13 +394,14 @@ fun AnalyticsScreen(onOpenPlaces: () -> Unit, onOpenTrips: () -> Unit, viewModel
 
 private fun comparison(state: AnalyticsState): String {
     val previousName = Dates.monthLabel(state.month.minusMonths(1)).substringBefore(' ').lowercase(Dates.locale)
-    if (state.previousCents <= 0) return "Sin datos de $previousName para comparar."
+    val versus = state.partialDay?.let { "$previousName hasta el día $it" } ?: previousName
+    if (state.previousCents <= 0) return "Sin datos de $versus para comparar."
     val diff = state.totalCents - state.previousCents
-    val percent = kotlin.math.abs(diff) * 100 / state.previousCents
+    val percent = (kotlin.math.abs(diff) * 100 / state.previousCents).let { if (it == 0L && diff != 0L) "<1" else it.toString() }
     return when {
-        diff == 0L -> "Igual que en $previousName."
-        diff > 0 -> "$percent% más que en $previousName (${Money.format(state.previousCents)})."
-        else -> "$percent% menos que en $previousName (${Money.format(state.previousCents)})."
+        diff == 0L -> "Igual que en $versus."
+        diff > 0 -> "$percent% más que en $versus (${Money.format(state.previousCents)})."
+        else -> "$percent% menos que en $versus (${Money.format(state.previousCents)})."
     }
 }
 

@@ -180,4 +180,32 @@ class MovementParserTest {
         assertNull(MovementParser.planAlreadyEntered(posted, listOf(plan(day.minusDays(7), day.minusDays(7))), zone))
         assertNull(MovementParser.planAlreadyEntered(posted, emptyList(), zone))
     }
+
+    /** Aviso real de publicidad que se leyó como un gasto de S/ 499 con la tarjeta. */
+    @Test fun `la publicidad no es un movimiento`() {
+        val promo = "¡Regalamos S/500! Compra desde S/499 con tu CMR en colchones y participa del sorteo. Aplican TyC."
+        assertTrue(MovementParser.isPromo(promo))
+        assertNull(MovementParser.parse(promo, rules, "per.bf.desa"))
+        assertNull(MovementParser.parse("Aprovecha 30% de descuento en tu próxima compra. Hasta S/ 100 de ahorro.", rules))
+        // Un movimiento de verdad sigue leyéndose aunque el comercio suene a oferta.
+        for (real in listOf(
+            "Consumo por S/ 45.90 con tu tarjeta de crédito en OFERTAS DEL NORTE",
+            "Yapeaste S/ 12.00 a Promociones Lima SAC",
+            "Compra por S/ 144.25 con tu CMR en OPENPAY",
+        )) {
+            assertFalse(real, MovementParser.isPromo(real))
+            assertNotNull(real, MovementParser.parse(real, rules))
+        }
+    }
+
+    @Test fun `una compra anulada es plata que vuelve`() {
+        val parsed = MovementParser.parse("Se anuló tu compra de S/ 80.00 en TIENDA SA", rules)!!
+        assertEquals(TxType.INCOME, parsed.type)
+        assertEquals(8000L, parsed.amountCents)
+        assertEquals(TxType.EXPENSE, MovementParser.parse("Compra por S/ 80.00 en TIENDA SA", rules)!!.type)
+    }
+
+    @Test fun `el monto se lee aunque lleve un espacio duro`() {
+        assertEquals(500L, MovementParser.extractAmount("Yapeaste S/\u00A05.00 a *** *** 271"))
+    }
 }

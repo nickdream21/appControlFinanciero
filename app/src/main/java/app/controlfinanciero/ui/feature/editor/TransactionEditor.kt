@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimeInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +88,7 @@ import app.controlfinanciero.data.db.TxType
 import app.controlfinanciero.ui.designsystem.AppIcons
 import app.controlfinanciero.ui.designsystem.AppSheet
 import app.controlfinanciero.ui.designsystem.AppTextField
+import app.controlfinanciero.ui.designsystem.Footnote
 import app.controlfinanciero.domain.Channels
 import app.controlfinanciero.ui.designsystem.CategoryPicker
 import app.controlfinanciero.ui.designsystem.Chip
@@ -155,6 +157,16 @@ data class EditorState(
     val splitAmong: Int = 1,
     /** Personas que quedan debiendo una parte cada una; las partes sin nombre van a "Me deben". */
     val splitPeople: List<Long> = emptyList(),
+    /** "Mi parte" escrita a mano (puede ser 0: todo lo deben otros). Vacío: partes iguales. */
+    val ownShareText: String = "",
+    /** Cuota que cobra el banco en una compra en cuotas, si se sabe (con intereses). */
+    val installmentText: String = "",
+    /** Lo que otros ya deben de este gasto, anotado al repartirlo. */
+    val linked: List<TransactionEntity> = emptyList(),
+    /** La categoría la propuso la app por el comercio escrito: otra letra puede cambiarla. */
+    val categoryIsSuggested: Boolean = false,
+    /** Punto cercano para abrir el mapa cuando el movimiento no tiene lugar. */
+    val nearby: GeoPoint? = null,
     val autoLocation: Boolean = false,
     val locating: Boolean = false,
     val saving: Boolean = false,
@@ -182,9 +194,14 @@ data class EditorState(
     val amountCents: Long get() = digits.toLongOrNull() ?: 0L
     val people: List<AccountEntity> get() = accounts.filter { it.type == AccountType.PERSON }
     val canSplit: Boolean
-        get() = type == TxType.EXPENSE && installments <= 1 && account?.type != AccountType.PERSON
-    /** Parte del usuario cuando el gasto se reparte. */
-    val shareCents: Long get() = if (canSplit) Bills.share(amountCents, splitAmong) else amountCents
+        get() = type == TxType.EXPENSE && account?.type != AccountType.PERSON && linked.isEmpty() && editing?.installmentPlanId == null
+    /** Parte del usuario cuando el gasto se reparte: la escrita a mano o, si no, una parte igual. */
+    val shareCents: Long
+        get() = when {
+            !canSplit || splitAmong <= 1 -> amountCents
+            else -> Money.parse(ownShareText)?.coerceIn(0, amountCents) ?: Bills.share(amountCents, splitAmong)
+        }
+    val installmentCents: Long? get() = Money.parse(installmentText)?.takeIf { it > 0 && installments > 1 }
     val account: AccountEntity? get() = accounts.firstOrNull { it.id == accountId }
     val visibleCategories: List<CategoryEntity>
         get() {
@@ -224,6 +241,8 @@ class EditorViewModel @Inject constructor(
             val usable = accounts.filter { !it.archived && it.id !in unused }
             val trips = repository.trips.first()
             val autoLocation = settings.settings.first().locationEnabled && location.hasPermission()
+            // Para abrir el mapa cerca: el último movimiento con lugar o, si no hay, la ciudad base.
+            val nearby = repository.transactions.first().firstOrNull { it.point != null }?.point ?: settings.settings.first().home
             // Un cobro capturado que corresponde a un pago fijo compartido se abre ya repartido.
             val sharedBill = existing?.takeIf { it.status == TxStatus.PENDING && it.type == TxType.EXPENSE }?.let { tx ->
                 val parents = CategoryTree.parents(categories)
@@ -232,6 +251,7 @@ class EditorViewModel @Inject constructor(
             _state.value = if (existing != null) {
                 EditorState(
                     loaded = true,
+                    nearby = nearby,
                     editing = existing,
                     type = existing.type,
                     digits = existing.amountCents.toString(),
@@ -249,13 +269,20 @@ class EditorViewModel @Inject constructor(
                     trips = trips,
                     tripExcluded = existing.tripExcluded,
                     splitAmong = sharedBill?.sharedAmong ?: 1,
+                    linked = repository.linkedTo(existing.id),
                 )
             } else {
                 EditorState(
                     loaded = true,
+                    nearby = nearby,
                     type = request.type,
                     digits = request.amountCents?.takeIf { it > 0 }?.toString().orEmpty(),
                     accountId = request.accountId
+                        // La cuenta del último movimiento anotado a mano del mismo tipo: casi siempre es la misma.
+                        ?: repository.transactions.first()
+                            .filter { it.source == TxSource.MANUAL && it.type == request.type && it.type != TxType.TRANSFER }
+                            .maxByOrNull { it.createdAt }?.accountId
+                            ?.takeIf { id -> id != request.toAccountId && usable.any { it.id == id && it.type != AccountType.PERSON } }
                         ?: usable.firstOrNull { it.type.holdsMoney && it.id != request.toAccountId }?.id
                         ?: usable.firstOrNull()?.id,
                     toAccountId = request.toAccountId,
@@ -282,9 +309,25 @@ class EditorViewModel @Inject constructor(
     fun setDigits(raw: String) = edit { it.copy(digits = raw.filter(Char::isDigit).trimStart('0').take(10)) }
     fun setAccount(id: Long) = edit { it.copy(accountId = id, installments = 1) }
     fun setToAccount(id: Long) = edit { it.copy(toAccountId = id) }
-    fun setCategory(id: Long?) = edit { it.copy(categoryId = id) }
+    fun setCategory(id: Long?) = edit { it.copy(categoryId = id, categoryIsSuggested = false) }
     fun setChannel(value: String) = edit { it.copy(channel = if (it.channel == value) null else value) }
-    fun setMerchant(value: String) = edit { it.copy(merchant = value.take(60)) }
+    fun setMerchant(value: String) {
+        edit { it.copy(merchant = value.take(60)) }
+        // En uno nuevo sin categoría elegida a mano, se propone la que ya se usó con ese comercio.
+        val before = _state.value
+        if (before.editing != null || before.type == TxType.TRANSFER || (before.categoryId != null && !before.categoryIsSuggested)) return
+        viewModelScope.launch {
+            val learned = repository.learnedCategory(value) ?: return@launch
+            _state.update { now ->
+                val fits = now.visibleCategories.any { it.id == learned }
+                if (now.merchant == value.take(60) && fits && (now.categoryId == null || now.categoryIsSuggested)) {
+                    now.copy(categoryId = learned, categoryIsSuggested = true)
+                } else {
+                    now
+                }
+            }
+        }
+    }
     fun setNote(value: String) = edit { it.copy(note = value.take(200)) }
     fun setDate(date: LocalDate) = edit {
         // Lo que se tomó solo es de hoy: no sirve para un movimiento de otro día.
@@ -315,6 +358,8 @@ class EditorViewModel @Inject constructor(
             else -> it
         }
     }
+    fun setOwnShare(text: String) = edit { it.copy(ownShareText = text.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(10)) }
+    fun setInstallmentAmount(text: String) = edit { it.copy(installmentText = text.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(10)) }
     fun setTripExcluded(excluded: Boolean) = edit { it.copy(tripExcluded = excluded) }
 
     fun useCurrentLocation() = locate(auto = false)
@@ -366,6 +411,18 @@ class EditorViewModel @Inject constructor(
             // En uno nuevo de hoy, si no se eligió punto ni se quitó, se usa la ubicación actual.
             val split = s.canSplit && s.splitAmong > 1 && s.amountCents > s.shareCents
             val amount = if (split) s.shareCents else s.amountCents
+            val what = merchant ?: s.categories.firstOrNull { it.id == s.categoryId }?.name ?: "gasto compartido"
+            // Una parte a cada persona elegida; lo que quede sin nombre va junto a "Me deben".
+            val owed = mutableListOf<Pair<Long, Long>>()
+            if (split) {
+                val parts = People.split(s.amountCents - amount, s.splitAmong - 1)
+                val named = s.splitPeople.take(parts.size)
+                named.forEachIndexed { index, personId -> owed += personId to parts[index] }
+                val unnamed = parts.drop(named.size).sum()
+                if (unnamed > 0) owed += repository.receivableAccountId() to unnamed
+            }
+            // Todo lo deben otros: no hay gasto propio, el movimiento principal es la primera deuda.
+            val onlyOthers = split && amount == 0L && owed.isNotEmpty()
             val occurredAt = when {
                 s.time != null -> s.date.atTime(s.time).atZone(Dates.zone()).toInstant().toEpochMilli()
                 existing != null && Dates.toDate(existing.occurredAt) == s.date -> existing.occurredAt
@@ -377,13 +434,13 @@ class EditorViewModel @Inject constructor(
                 existing != null -> {
                     repository.saveTransaction(
                         existing.copy(
-                            amountCents = amount,
-                            type = s.type,
+                            amountCents = if (onlyOthers) owed.first().second else amount,
+                            type = if (onlyOthers) TxType.TRANSFER else s.type,
                             occurredAt = occurredAt,
                             accountId = accountId,
-                            toAccountId = if (isTransfer) s.toAccountId else null,
-                            categoryId = if (isTransfer) null else s.categoryId,
-                            merchant = merchant,
+                            toAccountId = if (onlyOthers) owed.first().first else if (isTransfer) s.toAccountId else null,
+                            categoryId = if (isTransfer || onlyOthers) null else s.categoryId,
+                            merchant = if (onlyOthers) "Su parte: $what".take(60) else merchant,
                             note = note,
                             channel = s.channel,
                             status = TxStatus.CONFIRMED,
@@ -399,19 +456,25 @@ class EditorViewModel @Inject constructor(
                     val description = merchant
                         ?: s.categories.firstOrNull { it.id == s.categoryId }?.name
                         ?: "Compra en cuotas"
-                    repository.createInstallmentPurchase(accountId, s.categoryId, description, note, s.amountCents, s.installments, s.date, where, replaces)
+                    // En cuotas la deuda es de una sola persona: su parte se le suma con cada cuota.
+                    repository.createInstallmentPurchase(
+                        accountId, s.categoryId, description, note, s.amountCents, s.installments, s.date, where, replaces,
+                        installmentCents = s.installmentCents,
+                        owedBy = if (split) owed.first().first else null,
+                        owedCents = if (split) s.amountCents - amount else 0,
+                    )
                     null
                 }
 
                 else -> repository.saveTransaction(
                     TransactionEntity(
-                        amountCents = amount,
-                        type = s.type,
+                        amountCents = if (onlyOthers) owed.first().second else amount,
+                        type = if (onlyOthers) TxType.TRANSFER else s.type,
                         occurredAt = occurredAt,
                         accountId = accountId,
-                        toAccountId = if (isTransfer) s.toAccountId else null,
-                        categoryId = if (isTransfer) null else s.categoryId,
-                        merchant = merchant,
+                        toAccountId = if (onlyOthers) owed.first().first else if (isTransfer) s.toAccountId else null,
+                        categoryId = if (isTransfer || onlyOthers) null else s.categoryId,
+                        merchant = if (onlyOthers) "Su parte: $what".take(60) else merchant,
                         note = note,
                         channel = s.channel,
                         source = TxSource.MANUAL,
@@ -423,15 +486,10 @@ class EditorViewModel @Inject constructor(
                 )
             }
             if (split && txId != null) {
-                // Lo que pusiste por los demás no es gasto tuyo: sale de la cuenta y queda como plata que te deben.
-                val what = merchant ?: s.categories.firstOrNull { it.id == s.categoryId }?.name ?: "gasto compartido"
-                // Una parte a cada persona elegida; lo que quede sin nombre va junto a "Me deben".
-                val parts = People.split(s.amountCents - amount, s.splitAmong - 1)
-                val named = s.splitPeople.take(parts.size)
-                val owed = named.mapIndexed { index, personId -> personId to parts[index] }.toMutableList()
-                val unnamed = parts.drop(named.size).sum()
-                if (unnamed > 0) owed += repository.receivableAccountId() to unnamed
-                for ((personId, cents) in owed) {
+                // Lo que pusiste por los demás no es gasto tuyo: sale de la cuenta y queda como plata
+                // que te deben, enlazada al gasto para que se borre con él.
+                val general = owed.lastOrNull()?.first?.takeIf { it !in s.splitPeople }
+                for ((personId, cents) in if (onlyOthers) owed.drop(1) else owed) {
                     repository.saveTransaction(
                         TransactionEntity(
                             amountCents = cents,
@@ -439,8 +497,9 @@ class EditorViewModel @Inject constructor(
                             occurredAt = occurredAt,
                             accountId = accountId,
                             toAccountId = personId,
-                            merchant = (if (unnamed > 0 && personId == owed.last().first) "Parte de los demás: $what" else "Su parte: $what").take(60),
+                            merchant = (if (personId == general) "Parte de los demás: $what" else "Su parte: $what").take(60),
                             source = TxSource.MANUAL,
+                            groupId = txId,
                         ),
                     )
                 }
@@ -480,6 +539,7 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
     var showMapPicker by remember { mutableStateOf(false) }
 
     var showTimePicker by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     AppSheet(
         onDismiss = onDismiss,
@@ -624,35 +684,57 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                 onClick = { showLocationOptions = true },
             )
             if (state.canSplit) {
+                val inInstallments = state.canUseInstallments && state.installments > 1
                 ListRow(
                     title = "Compartido entre",
-                    subtitle = if (state.splitAmong > 1 && state.amountCents > 0) {
-                        "Tu parte: ${Money.format(state.shareCents)}. Los otros ${Money.format(state.amountCents - state.shareCents)} quedan como plata que te deben."
-                    } else {
-                        "Solo tú. Sube el número si lo pagas a medias con otras personas."
+                    subtitle = when {
+                        state.splitAmong <= 1 -> "Solo tú. Sube el número si lo pagas a medias o si la compra fue para otra persona."
+                        state.amountCents <= 0 -> "Escribe el monto para ver cuánto le toca a cada uno."
+                        state.shareCents == 0L -> "Todo lo deben otros: no cuenta como gasto tuyo, queda como plata que te deben."
+                        else -> "Tu parte: ${Money.format(state.shareCents)}. Los otros ${Money.format(state.amountCents - state.shareCents)} quedan como plata que te deben."
                     },
                     subtitleLines = 3,
                     trailing = {
                         Stepper(value = state.splitAmong, max = 20, what = "personas", onChange = viewModel::setSplit)
                     },
-                    divider = (state.splitAmong > 1 && state.people.isNotEmpty()) || state.canUseInstallments || state.trip != null,
+                    divider = state.splitAmong > 1 || state.canUseInstallments || state.trip != null,
                 )
-                if (state.splitAmong > 1 && state.people.isNotEmpty()) {
+                if (state.splitAmong > 1) {
                     Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)) {
-                        val each = People.split(state.amountCents - state.shareCents, state.splitAmong - 1).firstOrNull() ?: 0L
-                        Text(
-                            text = "Con quiénes (${Money.format(each)} cada uno). Lo que no marques queda en \"Me deben\".",
-                            style = Type.footnote,
-                            color = colors.secondaryLabel,
-                            modifier = Modifier.padding(bottom = Spacing.sm),
+                        AppTextField(
+                            value = state.ownShareText,
+                            onValueChange = viewModel::setOwnShare,
+                            label = "Mi parte (vacío: partes iguales; 0 si todo es de otros)",
+                            keyboardType = KeyboardType.Decimal,
+                            prefix = "S/ ",
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                            state.people.forEach { person ->
-                                Chip(person.name, selected = person.id in state.splitPeople) { viewModel.toggleSplitPerson(person.id) }
+                        if (state.people.isNotEmpty()) {
+                            val each = People.split(state.amountCents - state.shareCents, state.splitAmong - 1).firstOrNull() ?: 0L
+                            Text(
+                                text = if (inInstallments) "¿Quién lo debe? En cuotas su parte se le suma cada mes, con la cuota."
+                                else "Con quiénes (${Money.format(each)} cada uno). Lo que no marques queda en \"Me deben\".",
+                                style = Type.footnote,
+                                color = colors.secondaryLabel,
+                                modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm),
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                state.people.forEach { person ->
+                                    Chip(person.name, selected = person.id in state.splitPeople) { viewModel.toggleSplitPerson(person.id) }
+                                }
                             }
                         }
                     }
                 }
+            }
+            if (state.linked.isNotEmpty()) {
+                ListRow(
+                    title = "Otros deben ${Money.format(state.linked.sumOf { it.amountCents })} de este gasto",
+                    subtitle = state.linked.joinToString(" · ") { tx ->
+                        "${state.accounts.firstOrNull { it.id == tx.toAccountId }?.name ?: "Alguien"} ${Money.format(tx.amountCents)}"
+                    } + ". Si eliminas el gasto, también se borra esa deuda.",
+                    subtitleLines = 3,
+                    divider = state.canUseInstallments || state.trip != null,
+                )
             }
             if (state.canUseInstallments) {
                 ListRow(
@@ -660,7 +742,7 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                     subtitle = if (state.installments > 1 && state.amountCents > 0) {
                         "${state.installments} de ${Money.format(state.amountCents / state.installments)} aprox."
                     } else {
-                        "Una sola cuota. Si es con intereses, escribe el total con intereses."
+                        "Una sola cuota."
                     },
                     trailing = {
                         Stepper(
@@ -671,8 +753,20 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
                             },
                         )
                     },
-                    divider = state.trip != null,
+                    divider = state.installments > 1 || state.trip != null,
                 )
+                if (state.installments > 1) {
+                    Column(Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)) {
+                        AppTextField(
+                            value = state.installmentText,
+                            onValueChange = viewModel::setInstallmentAmount,
+                            label = "Cuota que cobra el banco (si la sabes)",
+                            keyboardType = KeyboardType.Decimal,
+                            prefix = "S/ ",
+                        )
+                        Footnote("El monto de arriba es el precio de la compra. Con la cuota del banco, los intereses quedan dentro de cada cuota.")
+                    }
+                }
             }
             state.trip?.let { trip ->
                 ToggleRow(
@@ -704,13 +798,34 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
             TextAction(
                 text = if (pending) "Descartar" else "Eliminar movimiento",
                 color = colors.negative,
-                onClick = { viewModel.delete(close) },
+                onClick = { if (pending) viewModel.delete(close) else confirmDelete = true },
+            )
+        }
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("¿Eliminar este movimiento?") },
+                text = {
+                    Text(
+                        if (editing?.installmentPlanId != null) "Es una cuota de una compra en cuotas: se borra solo esta cuota. No se puede deshacer."
+                        else "El saldo de la cuenta cambia como si nunca hubiera pasado. No se puede deshacer.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
+                        viewModel.delete(close)
+                    }) { Text("Eliminar", color = colors.negative) }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } },
             )
         }
     }
 
     if (showTimePicker) {
-        val start = state.time ?: state.editing?.let { Instant.ofEpochMilli(it.occurredAt).atZone(Dates.zone()).toLocalTime() } ?: LocalTime.now()
+        val start = state.time ?: state.editing?.let { Instant.ofEpochMilli(it.occurredAt).atZone(Dates.zone()).toLocalTime() } 
+            // De otro día sin hora elegida se guarda a mediodía: el reloj abre ahí, no en la hora de ahora.
+            ?: if (state.date == LocalDate.now()) LocalTime.now() else LocalTime.NOON
         TimePickerSheet(initial = start, onPick = viewModel::setTime, onDismiss = { showTimePicker = false })
     }
     if (showDatePicker) {
@@ -745,6 +860,7 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
     if (showMapPicker) {
         MapPointPicker(
             initial = state.point,
+            fallback = state.nearby,
             onPick = { viewModel.setPoint(it) },
             onDismiss = { showMapPicker = false },
             // El nombre del local tocado pasa a ser el comercio, si aún no se escribió uno.
@@ -827,7 +943,7 @@ private fun AmountInput(digits: String, onDigits: (String) -> Unit, color: Color
 }
 
 @Composable
-private fun Stepper(value: Int, max: Int = 48, what: String = "cuotas", onChange: (Int) -> Unit) {
+fun Stepper(value: Int, max: Int = 48, what: String = "cuotas", onChange: (Int) -> Unit) {
     val colors = Ui.colors
     Row(verticalAlignment = Alignment.CenterVertically) {
         StepperButton(Icons.Rounded.Remove, "Menos $what", enabled = value > 1) { onChange(value - 1) }
@@ -882,6 +998,8 @@ private val timeFormat = java.time.format.DateTimeFormatter.ofPattern("h:mm a", 
 @Composable
 fun TimePickerSheet(initial: LocalTime, onPick: (LocalTime) -> Unit, onDismiss: () -> Unit) {
     val pickerState = rememberTimePickerState(initialHour = initial.hour, initialMinute = initial.minute, is24Hour = false)
+    // El reloj salta de cinco en cinco al tocar; con el teclado se escribe el minuto exacto.
+    var typing by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
@@ -890,7 +1008,12 @@ fun TimePickerSheet(initial: LocalTime, onPick: (LocalTime) -> Unit, onDismiss: 
                 onDismiss()
             }) { Text("Listo") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
-        text = { TimePicker(state = pickerState) },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { typing = !typing }) { Text(if (typing) "Usar el reloj" else "Escribir la hora") }
+                TextButton(onClick = onDismiss) { Text("Cancelar") }
+            }
+        },
+        text = { if (typing) TimeInput(state = pickerState) else TimePicker(state = pickerState) },
     )
 }

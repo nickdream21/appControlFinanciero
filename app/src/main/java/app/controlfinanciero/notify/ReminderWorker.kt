@@ -125,14 +125,23 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
         }
 
+        for ((bill, daysLeft) in Bills.dueEarlyNextMonth(bills, today)) {
+            if (daysLeft in REMIND_ON_DAYS) deps.notifier().billDue(bill.id, bill.name, bill.amountCents, daysLeft)
+        }
+
         val cards = db.accountDao().getAll().filter { it.type == AccountType.CREDIT_CARD && !it.archived }
         if (cards.isEmpty()) return Result.success()
 
         for (card in cards) {
             val status = CreditCard.status(card, txs, today, now)
             val daysLeft = ChronoUnit.DAYS.between(today, status.cycle.dueDate)
-            if (status.statementDueCents > 0 && daysLeft in REMIND_ON_DAYS) {
-                deps.notifier().cardPaymentDue(card.id, card.name, status.statementDueCents, daysLeft)
+            // Un pago ya captado que espera en "Por revisar" cuenta: no se recuerda lo que ya se pagó.
+            val awaiting = CreditCard.pendingPayments(card.id, txs)
+            if (status.statementDueCents > awaiting && daysLeft in REMIND_ON_DAYS) {
+                val accounts = db.accountDao().getAll()
+                val owed = Ledger.balances(accounts, txs, now).filterKeys { id -> accounts.any { it.id == id && it.type == AccountType.PERSON } }
+                val others = CreditCard.payments(card, txs, today, now, owedNow = owed).firstOrNull()?.othersCents ?: 0L
+                deps.notifier().cardPaymentDue(card.id, card.name, status.statementDueCents, daysLeft, others)
             }
         }
         return Result.success()

@@ -47,5 +47,14 @@ object MigrationSql {
             "CREATE TABLE IF NOT EXISTS `goals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
                 "`targetCents` INTEGER NOT NULL, `savedCents` INTEGER NOT NULL DEFAULT 0, `dueEpochDay` INTEGER)",
         ),
+        // Versión 8: nombres de quien paga por una persona, cuota real del banco y compras hechas
+        // para otros (quién debe y cuánto), y enlace entre un gasto y lo que otros deben de él.
+        7 to listOf(
+            "ALTER TABLE `accounts` ADD COLUMN `aliases` TEXT",
+            "ALTER TABLE `transactions` ADD COLUMN `groupId` INTEGER",
+            "ALTER TABLE `installment_plans` ADD COLUMN `installmentCents` INTEGER",
+            "ALTER TABLE `installment_plans` ADD COLUMN `owedByAccountId` INTEGER",
+            "ALTER TABLE `installment_plans` ADD COLUMN `owedCents` INTEGER NOT NULL DEFAULT 0",
+        ),
     )
 }
