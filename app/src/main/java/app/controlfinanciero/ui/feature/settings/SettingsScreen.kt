@@ -163,9 +163,36 @@ class SettingsViewModel @Inject constructor(
         "Backup creado con $count movimientos. Guarda bien la contraseña: sin ella no se puede restaurar."
     }
 
-    fun import(uri: Uri, password: String) = run("No se pudo restaurar el backup") {
-        val count = backup.import(uri, password.toCharArray())
-        "Backup restaurado: $count movimientos."
+    /** Backup ya abierto que espera la confirmación, y cuántos movimientos hay hoy en la app. */
+    private val _preview = MutableStateFlow<Pair<app.controlfinanciero.data.backup.BackupData, Int>?>(null)
+    val preview: StateFlow<Pair<app.controlfinanciero.data.backup.BackupData, Int>?> = _preview
+
+    /** Abre el backup y muestra qué trae; no cambia nada hasta [confirmImport]. */
+    fun import(uri: Uri, password: String) {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                _preview.value = backup.read(uri, password.toCharArray()) to backup.currentCount()
+            } catch (e: BackupException) {
+                _message.value = e.message
+            } catch (e: Exception) {
+                _message.value = "No se pudo abrir el backup. Revisa la contraseña y el archivo."
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun cancelImport() { _preview.value = null }
+
+    fun confirmImport() {
+        val data = _preview.value?.first ?: return
+        _preview.value = null
+        run("No se pudo restaurar el backup") {
+            val count = backup.apply(data)
+            "Backup restaurado: $count movimientos."
+        }
     }
 
     fun exportCsv(uri: Uri) = run("No se pudo exportar") {
@@ -205,6 +232,7 @@ fun SettingsScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val preview by viewModel.preview.collectAsStateWithLifecycle()
     val colors = Ui.colors
     val activity = LocalContext.current as? FragmentActivity
 
@@ -338,6 +366,18 @@ fun SettingsScreen(
                         divider = true,
                     )
                 }
+                if (settings.autoBackup) {
+                    ListRow(
+                        title = "Respaldar ahora",
+                        subtitle = "Crea la copia de hoy sin esperar a la automática.",
+                        leading = { IconBadge(Icons.Rounded.Autorenew, colors.accent) },
+                        divider = true,
+                        onClick = {
+                            BackupWorker.runNow(context)
+                            viewModel.show("Creando la copia. En unos segundos verás \"Última copia: hoy\" arriba.")
+                        },
+                    )
+                }
                 ListRow(
                     title = "Crear backup cifrado",
                     subtitle = "Un archivo protegido con contraseña. Guárdalo en Drive o donde prefieras.",
@@ -410,10 +450,29 @@ fun SettingsScreen(
         PasswordSheet(
             title = "Restaurar backup",
             confirm = false,
-            action = "Reemplazar mis datos",
-            warning = "Esto borra todo lo que hay ahora en la app y lo reemplaza por el contenido del backup.",
+            action = "Ver qué trae",
+            warning = "Primero verás qué contiene. Nada cambia hasta que lo confirmes.",
             onDismiss = { importUri = null },
             onSubmit = { password -> viewModel.import(uri, password) },
+        )
+    }
+
+    preview?.let { (data, current) ->
+        val newer = current - data.transactions.size
+        AlertDialog(
+            onDismissRequest = viewModel::cancelImport,
+            title = { Text("¿Restaurar este backup?") },
+            text = {
+                Text(
+                    "Es del ${Dates.shortWithTime(data.exportedAt)}: ${data.transactions.size} movimientos, " +
+                        "${data.accounts.size} cuentas y ${data.categories.size} categorías.\n\n" +
+                        "Ahora tienes $current movimientos" +
+                        (if (newer > 0) ": perderías al menos $newer que anotaste después." else ".") +
+                        " Todo lo actual se borra y se reemplaza.",
+                )
+            },
+            confirmButton = { TextButton(onClick = viewModel::confirmImport) { Text("Reemplazar mis datos", color = Ui.colors.negative) } },
+            dismissButton = { TextButton(onClick = viewModel::cancelImport) { Text("Cancelar") } },
         )
     }
 

@@ -167,6 +167,7 @@ object CreditCard {
         today: LocalDate,
         now: Long,
         zone: ZoneId = Dates.zone(),
+        plans: List<InstallmentPlanEntity> = emptyList(),
     ): CardStatus {
         val cycle = cycle(today, card.closingDay ?: 1, card.dueDay ?: 1)
         val cycleStart = Dates.startOfDay(cycle.start, zone)
@@ -176,6 +177,9 @@ object CreditCard {
         var paidAfterClosing = 0L
         var currentCycle = 0L
         var future = 0L
+        // Intereses de cuotas aún no facturadas: el banco no los cuenta en la línea usada hasta facturarlas.
+        var unbilledInterest = 0L
+        val withInterest = plans.filter { (it.installmentCents ?: 0) > 0 }.associateBy { it.id }
 
         for (tx in txs) {
             if (tx.status != TxStatus.CONFIRMED) continue
@@ -184,6 +188,12 @@ object CreditCard {
                 tx.accountId == card.id -> -tx.amountCents
                 tx.toAccountId == card.id && tx.type == TxType.TRANSFER -> tx.amountCents
                 else -> continue
+            }
+            val plan = tx.installmentPlanId?.let { withInterest[it] }
+            if (plan != null && delta < 0 && tx.occurredAt >= cycleStart) {
+                val cuota = plan.installmentCents ?: 0
+                val capital = plan.totalCents / plan.installments.coerceAtLeast(1)
+                if (cuota > capital) unbilledInterest += tx.amountCents * (cuota - capital) / cuota
             }
             if (tx.occurredAt > now) {
                 if (delta < 0) future += -delta
@@ -201,7 +211,7 @@ object CreditCard {
 
         val debt = (-balanceNow).coerceAtLeast(0)
         val statementDue = (-balanceAtClosing - paidAfterClosing).coerceAtLeast(0)
-        val available = card.creditLimitCents?.let { it - debt - future }
+        val available = card.creditLimitCents?.let { (it - debt - future + unbilledInterest).coerceAtMost(it) }
         return CardStatus(cycle, debt, currentCycle, statementDue, future, available)
     }
 

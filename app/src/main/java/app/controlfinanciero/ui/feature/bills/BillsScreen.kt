@@ -30,6 +30,7 @@ import androidx.lifecycle.viewModelScope
 import app.controlfinanciero.core.Money
 import app.controlfinanciero.data.FinanceRepository
 import app.controlfinanciero.data.db.AccountEntity
+import app.controlfinanciero.data.db.AccountType
 import app.controlfinanciero.data.db.BillEntity
 import app.controlfinanciero.data.db.TxType
 import app.controlfinanciero.data.db.CategoryEntity
@@ -78,6 +79,8 @@ data class BillsState(
     val incomeCategories: List<CategoryEntity> = emptyList(),
     /** Cuentas donde puede entrar un ingreso fijo. */
     val accounts: List<AccountEntity> = emptyList(),
+    /** Cuentas con que se puede pagar: también la tarjeta de crédito. */
+    val payAccounts: List<AccountEntity> = emptyList(),
     /** Pagos fijos, tarjeta y deudas con personas de los próximos 30 días, por fecha. */
     val upcoming: List<UpcomingPayment> = emptyList(),
 )
@@ -96,6 +99,7 @@ class BillsViewModel @Inject constructor(private val repository: FinanceReposito
             categories = categories.filter { it.kind == CategoryKind.EXPENSE && !it.archived },
             incomeCategories = categories.filter { it.kind == CategoryKind.INCOME && !it.archived },
             accounts = accounts.filter { !it.archived && it.type.holdsMoney },
+            payAccounts = accounts.filter { !it.archived && it.type != AccountType.PERSON },
             upcoming = Upcoming.within(accounts, txs, bills, CategoryTree.parents(categories), LocalDate.now(), System.currentTimeMillis()),
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BillsState())
@@ -152,6 +156,10 @@ fun BillsScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
     ScreenScaffold(
         title = "Pagos fijos",
         onBack = onBack,
+        help = "Los pagos que se repiten cada mes (luz, internet, alquiler) y la plata que te llega fija, como el sueldo.\n\n" +
+            "Un pago se marca solo cuando registras un gasto con ese nombre, esa subcategoría o ese monto. También puedes marcarlo con \"Ya lo pagué\" desde el recordatorio.\n\n" +
+            "Lo que falta pagar antes de tu próximo ingreso se descuenta de \"Libre para gastar\".\n\n" +
+            "Si pones la cuenta con que lo pagas, el registro del pago se abre ya con esa cuenta.",
         actions = {
             IconButton(onClick = { editing = BillEntity(name = "", dueDay = 1) }) {
                 Icon(Icons.Rounded.Add, contentDescription = "Agregar pago fijo", tint = colors.accent)
@@ -188,6 +196,7 @@ fun BillsScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
                             TextAction("Registrar el pago de ${status.bill.name}") {
                                 onEdit(
                                     EditorRequest(
+                                        accountId = status.bill.accountId,
                                         amountCents = status.bill.amountCents,
                                         merchant = status.bill.name,
                                         categoryId = status.bill.categoryId,
@@ -271,7 +280,7 @@ fun BillsScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
     }
 
     editing?.let { bill ->
-        BillSheet(bill, if (bill.income) state.incomeCategories else state.categories, state.accounts, onDismiss = { editing = null }, onSave = viewModel::save, onDelete = viewModel::delete)
+        BillSheet(bill, if (bill.income) state.incomeCategories else state.categories, if (bill.income) state.accounts else state.payAccounts, onDismiss = { editing = null }, onSave = viewModel::save, onDelete = viewModel::delete)
     }
 }
 
@@ -316,7 +325,7 @@ private fun BillSheet(
                         amountCents = cents,
                         dueDay = dueDay ?: 1,
                         categoryId = categoryId,
-                        accountId = if (income) accountId else null,
+                        accountId = accountId,
                         sharedAmong = sharedAmong,
                         paidMonth = if (paid) month else initial.paidMonth?.takeIf { it != month },
                     ),
@@ -340,10 +349,13 @@ private fun BillSheet(
         Spacer(Modifier.height(Spacing.sm))
         AppTextField(day, { day = it.filter(Char::isDigit).take(2) }, if (income) "Día del mes en que te pagan" else "Día del mes en que vence", keyboardType = KeyboardType.Number)
         Footnote(if (income) "Del 1 al 31. Si te pagan a fin de mes, pon 31." else "Del 1 al 31. Si vence a fin de mes, pon 31.", Modifier.padding(bottom = Spacing.xs))
-        if (income && accounts.isNotEmpty()) {
-            Text("Cuenta donde entra", style = Type.footnote, color = Ui.colors.secondaryLabel, modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm))
+        if (accounts.isNotEmpty()) {
+            Text(if (income) "Cuenta donde entra" else "Cuenta con que lo pagas (opcional)", style = Type.footnote, color = Ui.colors.secondaryLabel, modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                accounts.forEach { account -> Chip(account.name, selected = accountId == account.id) { accountId = account.id } }
+                accounts.forEach { account ->
+                    // En un pago se puede quitar la cuenta tocándola otra vez.
+                    Chip(account.name, selected = accountId == account.id) { accountId = if (!income && accountId == account.id) null else account.id }
+                }
             }
         }
         Text("Categoría", style = Type.footnote, color = Ui.colors.secondaryLabel, modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm))

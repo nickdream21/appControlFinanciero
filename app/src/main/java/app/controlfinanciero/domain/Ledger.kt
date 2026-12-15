@@ -18,7 +18,12 @@ data class TxRow(
     val toAccount: AccountEntity?,
 ) {
     val title: String
-        get() = tx.merchant?.takeIf { it.isNotBlank() }
+        get() = tx.merchant?.takeIf { it.isNotBlank() }?.let { name ->
+            // Un aviso que solo trae un número enmascarado ("*** 271"): se dice por dónde fue y a qué número.
+            val digits = name.filter(Char::isDigit)
+            if (name.count(Char::isLetter) >= 2 || digits.isEmpty() || tx.type == TxType.TRANSFER) name
+            else "${tx.channel ?: "Pago"} ${if (tx.type == TxType.INCOME) "de" else "a"} ••• ${digits.takeLast(3)}"
+        }
             ?: when (tx.type) {
                 TxType.TRANSFER -> if (toAccount?.type == AccountType.CREDIT_CARD) "Pago de tarjeta" else "Transferencia"
                 else -> category?.name ?: if (tx.type == TxType.INCOME) "Ingreso" else "Gasto"

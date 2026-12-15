@@ -121,12 +121,12 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
             if (status.bill.income) {
                 if (!status.paid && status.daysLeft == 0L) deps.notifier().incomeExpected(status.bill.id, status.bill.name, status.bill.amountCents)
             } else if (!status.paid && status.daysLeft in REMIND_ON_DAYS) {
-                deps.notifier().billDue(status.bill.id, status.bill.name, status.bill.amountCents, status.daysLeft)
+                deps.notifier().billDue(status.bill.id, status.bill.name, status.bill.amountCents, status.daysLeft, YearMonth.from(today).toString())
             }
         }
 
         for ((bill, daysLeft) in Bills.dueEarlyNextMonth(bills, today)) {
-            if (daysLeft in REMIND_ON_DAYS) deps.notifier().billDue(bill.id, bill.name, bill.amountCents, daysLeft)
+            if (daysLeft in REMIND_ON_DAYS) deps.notifier().billDue(bill.id, bill.name, bill.amountCents, daysLeft, YearMonth.from(today).plusMonths(1).toString())
         }
 
         val cards = db.accountDao().getAll().filter { it.type == AccountType.CREDIT_CARD && !it.archived }

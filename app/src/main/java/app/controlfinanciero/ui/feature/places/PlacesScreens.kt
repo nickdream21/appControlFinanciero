@@ -123,7 +123,9 @@ data class PlacesState(
 }
 
 @HiltViewModel
-class PlacesViewModel @Inject constructor(repository: FinanceRepository, settings: SettingsStore) : ViewModel() {
+class PlacesViewModel @Inject constructor(private val repository: FinanceRepository, settings: SettingsStore) : ViewModel() {
+    fun rename(placeId: Long, name: String) = viewModelScope.launch { repository.renamePlace(placeId, name) }
+
     private val month = MutableStateFlow(YearMonth.now())
 
     private val catalog = combine(repository.categories, repository.accounts, repository.places, settings.settings) { categories, accounts, places, settings ->
@@ -201,7 +203,13 @@ fun PlacesScreen(
     var recenter by remember { mutableStateOf(0) }
     var showUnlocated by remember { mutableStateOf(false) }
 
-    ScreenScaffold(title = "Dónde gastas", onBack = onBack) {
+    ScreenScaffold(
+        title = "Dónde gastas",
+        onBack = onBack,
+        help = "Cada burbuja es una zona donde gastaste en el mes: su tamaño es el monto y su color, la categoría en que más se fue.\n\n" +
+            "Toca una burbuja o una zona de la lista para ver sus gastos. Ahí mismo puedes ponerle tu propio nombre (Casa, Trabajo).\n\n" +
+            "\"Fuera del mapa\" reúne los gastos sin lugar: ábrelos y marca dónde fueron.",
+    ) {
         item(key = "month") {
             MonthSwitcher(state.month, state.canGoForward, viewModel::previousMonth, viewModel::nextMonth, Modifier.gutter())
         }
@@ -318,6 +326,8 @@ fun PlacesScreen(
     }
 
     selected?.let { spend ->
+        var renaming by remember(spend.place.id) { mutableStateOf(false) }
+        var newName by remember(spend.place.id) { mutableStateOf(spend.place.name) }
         AppSheet(onDismiss = { selected = null }, title = spend.place.name) { close ->
             val rows = state.rowsByPlace[spend.place.id].orEmpty()
             val last = rows.maxOfOrNull { it.tx.occurredAt }
@@ -359,6 +369,18 @@ fun PlacesScreen(
                     }
                 }
             }
+            if (renaming) {
+                Spacer(Modifier.height(Spacing.md))
+                AppTextField(newName, { newName = it.take(40) }, "Nombre de la zona (por ejemplo: Casa, Trabajo)")
+                TextAction("Guardar el nombre") {
+                    if (newName.isNotBlank()) {
+                        viewModel.rename(spend.place.id, newName)
+                        close()
+                    }
+                }
+            } else {
+                TextAction("Cambiar el nombre de la zona") { renaming = true }
+            }
         }
     }
 }
@@ -370,6 +392,7 @@ data class TripDetail(
     val breakdown: List<CategorySpend>,
     val bubbles: List<MapBubble>,
     val rows: List<TxRow>,
+    val atHome: List<Long> = emptyList(),
 ) {
     val trip: TripEntity get() = summary.trip
 }
@@ -388,11 +411,11 @@ class TripsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val catalog = combine(repository.categories, repository.accounts, repository.places, settings.settings) { categories, accounts, places, settings ->
-        Quad(categories, accounts, places, settings.home != null)
+        Quad(categories, accounts, places, settings.home)
     }
 
     val state: StateFlow<TripsState> = combine(repository.trips, repository.transactions, catalog) { trips, txs, catalog ->
-        val (categories, accounts, places, homeDefined) = catalog
+        val (categories, accounts, places, home) = catalog
         val categoriesById = categories.associateBy { it.id }
         val details = trips.map { trip ->
             val summary = Trips.summary(trip, txs)
@@ -406,12 +429,16 @@ class TripsViewModel @Inject constructor(
                 },
                 bubbles = spends.map { MapBubble(it.place.point, "${it.place.name}\n${Money.formatRounded(it.cents)}", it.cents.toFloat() / max) },
                 rows = Ledger.rows(summary.rows, categories, accounts),
+                // Gastos de esas fechas hechos cerca de casa (antes de salir o al volver).
+                atHome = if (home == null) emptyList() else summary.rows.filter { tx -> tx.point?.let { it.distanceKmTo(home) <= Trips.AWAY_RADIUS_KM } == true }.map { it.id },
             )
         }
-        TripsState(loading = false, trips = details, homeDefined = homeDefined)
+        TripsState(loading = false, trips = details, homeDefined = home != null)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TripsState())
 
     fun save(trip: TripEntity) = viewModelScope.launch { repository.saveTrip(trip) }
+
+    fun exclude(ids: List<Long>) = viewModelScope.launch { repository.excludeFromTrip(ids) }
 
     fun dismiss(trip: TripEntity) = viewModelScope.launch {
         repository.dismissTrip(trip)
@@ -422,7 +449,7 @@ class TripsViewModel @Inject constructor(
         val categories: List<app.controlfinanciero.data.db.CategoryEntity>,
         val accounts: List<app.controlfinanciero.data.db.AccountEntity>,
         val places: List<app.controlfinanciero.data.db.PlaceEntity>,
-        val homeDefined: Boolean,
+        val home: GeoPoint?,
     )
 }
 
@@ -440,6 +467,9 @@ fun TripsScreen(
     ScreenScaffold(
         title = "Viajes",
         onBack = onBack,
+        help = "Con tu ciudad base definida, los gastos hechos lejos de ella se agrupan solos en viajes.\n\n" +
+            "Un viaje cuenta todos los gastos de sus fechas. Si alguno no corresponde, ábrelo y desactiva \"Contar en el viaje\", o usa \"Quitar gastos hechos cerca de casa\".\n\n" +
+            "Si cambias el nombre o las fechas, el viaje ya no se recalcula solo.",
         actions = {
             IconButton(onClick = { creating = true }) {
                 Icon(Icons.Rounded.Add, contentDescription = "Crear viaje", tint = colors.accent)
@@ -559,6 +589,11 @@ fun TripScreen(tripId: Long, onBack: () -> Unit, onEdit: (EditorRequest) -> Unit
                 }
                 detail.rows.forEachIndexed { index, row ->
                     TxRowItem(row, divider = index < detail.rows.lastIndex) { onEdit(EditorRequest(txId = row.tx.id)) }
+                }
+            }
+            if (detail.atHome.isNotEmpty()) {
+                TextAction(if (detail.atHome.size == 1) "Quitar 1 gasto hecho cerca de casa" else "Quitar ${detail.atHome.size} gastos hechos cerca de casa") {
+                    viewModel.exclude(detail.atHome)
                 }
             }
             Footnote("Cuentan todos los gastos de estas fechas. Para sacar uno, ábrelo y desactiva \"Contar en el viaje\".")

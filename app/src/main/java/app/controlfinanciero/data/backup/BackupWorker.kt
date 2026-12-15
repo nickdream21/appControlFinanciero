@@ -84,12 +84,10 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 if (name.startsWith(PREFIX) && name.endsWith(EXTENSION)) existing += name to cursor.getString(1)
             }
         }
-        // Una copia por día: la de hoy se reemplaza.
+        // Una copia por día. La de hoy se sobrescribe en su sitio: borrarla antes dejaría sin copia si la escritura falla.
         val todayName = "$PREFIX${LocalDate.now()}$EXTENSION"
-        existing.filter { it.first == todayName }.forEach { (_, id) ->
-            DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))
-        }
-        val target = DocumentsContract.createDocument(resolver, folder, "application/octet-stream", todayName)
+        val target = existing.firstOrNull { it.first == todayName }?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it.second) }
+            ?: DocumentsContract.createDocument(resolver, folder, "application/octet-stream", todayName)
             ?: error("No se pudo crear el archivo en la carpeta")
         resolver.openOutputStream(target, "wt")?.use { it.write(bytes) } ?: error("No se pudo escribir en la carpeta")
 

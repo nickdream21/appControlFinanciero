@@ -170,6 +170,9 @@ interface PlaceDao {
     @Insert
     suspend fun insertAll(places: List<PlaceEntity>)
 
+    @Query("UPDATE places SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String)
+
     @Query("DELETE FROM places")
     suspend fun clear()
 }

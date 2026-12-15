@@ -197,7 +197,13 @@ fun CaptureScreen(
     var editingName by remember { mutableStateOf(false) }
     var editingSource by remember { mutableStateOf<CaptureSourceEntity?>(null) }
 
-    ScreenScaffold(title = "Captura automática", onBack = onBack) {
+    ScreenScaffold(
+        title = "Captura automática",
+        onBack = onBack,
+        help = "La app lee los avisos de Yape, Plin y tus bancos, y los SMS de consumo, para anotar el movimiento por ti. Todo llega a \"Por revisar\" antes de contar.\n\n" +
+            "La publicidad con montos se ignora. Si un pago no apareció, en \"No reconocidas\" está el registro de avisos leídos y qué pasó con cada uno.\n\n" +
+            "Nada de esto sale de tu celular.",
+    ) {
         item(key = "access") {
             GroupCard(Modifier.gutter()) {
                 ListRow(

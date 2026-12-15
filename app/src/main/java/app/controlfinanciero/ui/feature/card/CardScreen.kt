@@ -112,7 +112,7 @@ class CardViewModel @Inject constructor(private val repository: FinanceRepositor
             ?: return@combine CardState(loading = false)
         val now = System.currentTimeMillis()
         val today = LocalDate.now()
-        val status = CreditCard.status(card, txs, today, now)
+        val status = CreditCard.status(card, txs, today, now, plans = plans)
         val cardTxs = txs.filter {
             it.status == TxStatus.CONFIRMED && it.occurredAt <= now &&
                 (it.accountId == card.id || (it.type == TxType.TRANSFER && it.toAccountId == card.id))
@@ -229,15 +229,16 @@ fun CardScreen(onAddCard: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel
                     val available = status.availableCents
                     if (limit != null && limit > 0 && available != null) {
                         Spacer(Modifier.height(Spacing.lg))
-                        // La línea usada es la deuda de hoy; las cuotas futuras solo restan de lo que queda para comprar.
+                        // Como el banco: la línea usada incluye las cuotas que faltan cargarse, sin sus intereses.
+                        val used = (limit - available).coerceIn(0, limit)
                         ProgressTrack(
-                            fraction = status.debtCents.toFloat() / limit,
-                            color = if (status.debtCents * 2 >= limit) colors.warning else colors.accent,
+                            fraction = used.toFloat() / limit,
+                            color = if (used * 2 >= limit) colors.warning else colors.accent,
                         )
                         Spacer(Modifier.height(Spacing.sm))
                         Row {
                             Text(
-                                text = "Línea usada ${status.debtCents * 100 / limit} % de ${Money.formatRounded(limit)}",
+                                text = "Línea usada ${Money.format(used)} de ${Money.formatRounded(limit)}",
                                 style = Type.footnote,
                                 color = colors.secondaryLabel,
                                 modifier = Modifier.weight(1f),

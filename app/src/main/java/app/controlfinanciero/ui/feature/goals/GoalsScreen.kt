@@ -89,6 +89,8 @@ fun GoalsScreen(onBack: () -> Unit, viewModel: GoalsViewModel = hiltViewModel())
     ScreenScaffold(
         title = "Metas",
         onBack = onBack,
+        help = "Una meta es plata que apartas para algo. Lo guardado sigue en tus cuentas, pero deja de contar como \"Libre para gastar\".\n\n" +
+            "Con una fecha, la app te dice cuánto guardar cada mes para llegar a tiempo.",
         actions = {
             IconButton(onClick = { editing = GoalEntity(name = "", targetCents = 0) }) {
                 Icon(Icons.Rounded.Add, contentDescription = "Nueva meta", tint = colors.accent)

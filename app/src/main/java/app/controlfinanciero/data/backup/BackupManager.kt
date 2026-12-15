@@ -84,7 +84,10 @@ class BackupManager @Inject constructor(
     }
 
     /** Reemplaza todos los datos de la app por los del backup. Devuelve cuántos movimientos restauró. */
-    suspend fun import(uri: Uri, password: CharArray): Int = withContext(Dispatchers.IO) {
+    suspend fun import(uri: Uri, password: CharArray): Int = apply(read(uri, password))
+
+    /** Abre el backup sin tocar nada, para mostrar qué trae antes de reemplazar los datos. */
+    suspend fun read(uri: Uri, password: CharArray): BackupData = withContext(Dispatchers.IO) {
         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IOException("No se pudo abrir el archivo")
         val plain = BackupCrypto.decrypt(bytes, password)
@@ -94,6 +97,14 @@ class BackupManager @Inject constructor(
             throw BackupException("El archivo no tiene el formato esperado.")
         }
         if (data.version > BackupData.CURRENT_VERSION) throw BackupException("El backup es de una versión más nueva de la app.")
+        data
+    }
+
+    /** Cuántos movimientos hay ahora en la app: lo que se perdería al restaurar. */
+    suspend fun currentCount(): Int = withContext(Dispatchers.IO) { db.transactionDao().getAll().size }
+
+    /** Reemplaza todos los datos por los de [data], ya leído con [read]. */
+    suspend fun apply(data: BackupData): Int = withContext(Dispatchers.IO) {
         restore(data)
         data.ownerName?.let { settings.setOwnerName(it) }
         if (data.homeLatitude != null && data.homeLongitude != null) {

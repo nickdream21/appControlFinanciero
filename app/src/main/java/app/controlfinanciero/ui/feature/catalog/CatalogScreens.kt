@@ -165,6 +165,9 @@ fun AccountsScreen(
     ScreenScaffold(
         title = "Cuentas",
         onBack = onBack,
+        help = "Cada cuenta lleva su saldo: lo que pusiste al crearla más todos sus movimientos confirmados.\n\n" +
+            "Si el saldo no coincide con el banco, toca la cuenta y escribe el saldo real: la app lo corrige sin inventar un gasto.\n\n" +
+            "En una tarjeta de crédito el saldo negativo es lo que debes. Una cuenta de tipo Persona lleva lo que alguien te debe; no cuenta en tu plata disponible.",
         actions = {
             IconButton(onClick = { editing = AccountEntity(name = "", type = AccountType.BANK, sortOrder = state.accounts.size) }) {
                 Icon(Icons.Rounded.Add, contentDescription = "Agregar cuenta", tint = colors.accent)
@@ -430,6 +433,9 @@ fun CategoriesScreen(onBack: () -> Unit, viewModel: CatalogViewModel = hiltViewM
     ScreenScaffold(
         title = "Categorías",
         onBack = onBack,
+        help = "Las categorías ordenan tus gastos e ingresos. Una subcategoría (Internet dentro de Servicios) suma también en la principal.\n\n" +
+            "Las flechas cambian el orden en que aparecen al registrar un movimiento: sube las que más usas.\n\n" +
+            "Al borrar una categoría sus movimientos no se pierden: quedan sin categoría.",
         actions = {
             IconButton(onClick = {
                 editing = CategoryEntity(name = "", kind = CategoryKind.EXPENSE, icon = "more", color = SwatchPalette.first(), sortOrder = state.categories.size)

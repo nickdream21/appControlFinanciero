@@ -85,18 +85,27 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         )
     }
 
-    fun billDue(billId: Long, name: String, amountCents: Long?, daysLeft: Long) {
+    /** [month] ("2026-12") es el mes del vencimiento: el botón "Ya lo pagué" lo marca pagado sin abrir la app. */
+    fun billDue(billId: Long, name: String, amountCents: Long?, daysLeft: Long, month: String) {
+        val intent = Intent(context, CaptureActionReceiver::class.java)
+            .putExtra(CaptureActionReceiver.EXTRA_BILL, billId)
+            .putExtra(CaptureActionReceiver.EXTRA_MONTH, month)
+        val paid = PendingIntent.getBroadcast(
+            context, billNotificationId(billId), intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val whenText = when (daysLeft) {
             0L -> "vence hoy"
             1L -> "vence mañana"
             else -> "vence en $daysLeft días"
         }
         post(
-            id = ID_BILL_BASE + (billId % 1000).toInt(),
+            id = billNotificationId(billId),
             channel = CHANNEL_REMINDERS,
             title = "$name $whenText",
-            text = (amountCents?.let { "Son ${Money.format(it)}. " } ?: "") + "Aún no registras el pago de este mes.",
+            text = (amountCents?.let { "Son ${Money.format(it)}. " } ?: "") + "Aún no registras el pago. Toca para anotarlo.",
             destination = DESTINATION_BILLS,
+            actions = listOf(NotificationCompat.Action(0, "Ya lo pagué", paid)),
         )
     }
 
@@ -208,6 +217,7 @@ class Notifier @Inject constructor(@ApplicationContext private val context: Cont
         private const val ID_COMPARE = 1007
         private const val ID_UPDATE = 1006
         private const val ID_BILL_BASE = 5000
+        fun billNotificationId(billId: Long): Int = ID_BILL_BASE + (billId % 1000).toInt()
         private const val ID_CAPTURE_DOWN = 1003
         private const val ID_WEEKLY = 1004
         private const val ID_BUDGET_BASE = 3000

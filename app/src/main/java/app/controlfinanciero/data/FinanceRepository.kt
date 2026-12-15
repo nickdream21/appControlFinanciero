@@ -100,6 +100,12 @@ class FinanceRepository @Inject constructor(
 
     suspend fun deleteBill(id: Long) = db.billDao().delete(id)
 
+    /** Marca el pago fijo [id] como pagado en [month] ("2026-12"), desde el botón del recordatorio. */
+    suspend fun markBillPaid(id: Long, month: String) {
+        val bill = db.billDao().getAll().firstOrNull { it.id == id } ?: return
+        db.billDao().upsert(bill.copy(paidMonth = month))
+    }
+
     // Cuentas
 
     suspend fun saveAccount(account: AccountEntity) {
@@ -421,6 +427,16 @@ class FinanceRepository @Inject constructor(
     // Viajes
 
     /** Guarda un viaje creado o editado a mano; queda protegido de la detección automática. */
+    /** Nombre propio para una zona ("Casa", "Trabajo") en vez del que da el mapa. */
+    suspend fun renamePlace(id: Long, name: String) {
+        if (name.isNotBlank()) db.placeDao().rename(id, name.trim().take(40))
+    }
+
+    /** Saca del viaje los gastos [ids]: siguen existiendo, pero ya no cuentan en su total. */
+    suspend fun excludeFromTrip(ids: List<Long>) = db.withTransaction {
+        for (id in ids) db.transactionDao().getById(id)?.let { db.transactionDao().update(it.copy(tripExcluded = true)) }
+    }
+
     suspend fun saveTrip(trip: TripEntity) {
         val edited = trip.copy(edited = true)
         if (trip.id == 0L) db.tripDao().insert(edited) else db.tripDao().update(edited)
@@ -487,6 +503,25 @@ class FinanceRepository @Inject constructor(
         // Un nombre de verdad (dos palabras o más): los números enmascarados no identifican a nadie.
         if (payer.split(' ').count { word -> word.count { it.isLetter() } >= 2 } >= 2) {
             accountDao.upsert(app.controlfinanciero.domain.People.withAlias(person, payer))
+        }
+    }
+
+    /** Aviso aún por revisar que parece ser el mismo movimiento que se está anotando a mano. */
+    suspend fun pendingTwin(type: TxType, amountCents: Long, date: LocalDate): TransactionEntity? {
+        val from = Dates.startOfDay(date)
+        val to = Dates.startOfDay(date.plusDays(1))
+        return txDao.getAll().firstOrNull {
+            it.status == TxStatus.PENDING && it.type == type && it.amountCents == amountCents && it.occurredAt in from until to
+        }
+    }
+
+    /** Deshace una confirmación o un descarte hecho en "Por revisar": [tx] vuelve como estaba. */
+    suspend fun restorePending(tx: TransactionEntity, discarded: Boolean) = db.withTransaction {
+        if (discarded) {
+            if (txDao.getById(tx.id) == null) txDao.insert(tx)
+            tx.rawNotificationId?.let { captureDao.updateRaw(it, RawStatus.PARSED, tx.id) }
+        } else {
+            txDao.update(tx)
         }
     }
 

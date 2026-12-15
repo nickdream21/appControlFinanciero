@@ -111,7 +111,12 @@ data class MonthClose(
                 cardDebtCents = total({ it.type == AccountType.CREDIT_CARD }) { (-it).coerceAtLeast(0) },
                 owedToMeCents = total({ it.type == AccountType.PERSON }) { it.coerceAtLeast(0) },
                 iOweCents = total({ it.type == AccountType.PERSON }) { (-it).coerceAtLeast(0) },
-                categories = Ledger.categoryBreakdown(summary, categories).take(8).map { (it.category?.name ?: "Sin categoría") to it.cents },
+                // Las ocho mayores y una fila "Otros" con el resto, para que la lista sume el total.
+                categories = Ledger.categoryBreakdown(summary, categories).let { all ->
+                    val top = all.take(8).map { (it.category?.name ?: "Sin categoría") to it.cents }
+                    val rest = all.drop(8).sumOf { it.cents }
+                    if (rest > 0) top + ("Otros" to rest) else top
+                },
                 biggest = biggest,
                 leaks = Insights.leaks(txs, categories, month, zone),
             )

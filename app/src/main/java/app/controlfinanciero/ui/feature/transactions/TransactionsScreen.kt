@@ -124,7 +124,8 @@ class TransactionsViewModel @Inject constructor(repository: FinanceRepository) :
             hasAny = rows.isNotEmpty(),
             upcoming = byDay(future.sortedBy { it.tx.occurredAt }),
             upcomingCount = future.size,
-            upcomingCents = future.filter { it.tx.type == TxType.EXPENSE }.sumOf { it.tx.amountCents },
+            // También las cuotas compradas para otra persona: el banco las carga igual.
+            upcomingCents = future.filter { it.tx.type == TxType.EXPENSE || it.tx.installmentPlanId != null }.sumOf { it.tx.amountCents },
             accounts = accounts.filter { !it.archived },
             accountId = accountId,
             // De transferencias se suma el monto movido; de lo demás, lo que entra menos lo que sale.
@@ -152,7 +153,13 @@ fun TransactionsScreen(onEdit: (EditorRequest) -> Unit, viewModel: TransactionsV
     val colors = Ui.colors
     var showUpcoming by remember { mutableStateOf(false) }
 
-    ScreenScaffold(title = "Movimientos") {
+    ScreenScaffold(
+        title = "Movimientos",
+        help = "Todo lo confirmado, del más reciente al más antiguo. Toca uno para corregirlo o borrarlo.\n\n" +
+            "El buscador encuentra por comercio, categoría, cuenta, medio de pago o monto. Con un filtro puesto verás cuántos son y cuánto suman.\n\n" +
+            "Las cuotas con fecha futura van aparte: aún no cuentan en tus saldos.\n\n" +
+            "Un \"Ajuste de saldo\" es una corrección para cuadrar con el banco: no cuenta como gasto ni ingreso.",
+    ) {
         item(key = "search") {
             AppTextField(
                 value = state.query,
@@ -280,11 +287,27 @@ class InboxViewModel @Inject constructor(private val repository: FinanceReposito
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** Lo último confirmado o descartado, para poder deshacerlo. */
+    data class Undo(val tx: app.controlfinanciero.data.db.TransactionEntity, val discarded: Boolean)
+
+    private val _undo = MutableStateFlow<Undo?>(null)
+    val undo: StateFlow<Undo?> = _undo
+
     fun confirm(row: TxRow) = viewModelScope.launch {
         repository.saveTransaction(row.tx.copy(status = TxStatus.CONFIRMED))
+        _undo.value = Undo(row.tx, discarded = false)
     }
 
-    fun discard(row: TxRow) = viewModelScope.launch { repository.discardCaptured(row.tx) }
+    fun discard(row: TxRow) = viewModelScope.launch {
+        repository.discardCaptured(row.tx)
+        _undo.value = Undo(row.tx, discarded = true)
+    }
+
+    fun undoLast() {
+        val last = _undo.value ?: return
+        _undo.value = null
+        viewModelScope.launch { repository.restorePending(last.tx, last.discarded) }
+    }
 
     fun confirmAll() = viewModelScope.launch { repository.confirmAllPending() }
 
@@ -320,6 +343,7 @@ fun InboxScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val ownAccounts by viewModel.ownAccounts.collectAsStateWithLifecycle()
     val raw by viewModel.raw.collectAsStateWithLifecycle()
+    val undo by viewModel.undo.collectAsStateWithLifecycle()
     val colors = Ui.colors
     var transferFor by remember { mutableStateOf<TxRow?>(null) }
     var debtFor by remember { mutableStateOf<TxRow?>(null) }
@@ -335,6 +359,18 @@ fun InboxScreen(onBack: () -> Unit, onEdit: (EditorRequest) -> Unit, viewModel: 
             "\"Ver el aviso\" muestra el texto original, con fecha y hora.",
     ) {
         val list = rows ?: return@ScreenScaffold
+        undo?.let { last ->
+            item(key = "undo") {
+                GroupCard(Modifier.gutter().padding(bottom = Spacing.md)) {
+                    ListRow(
+                        title = (if (last.discarded) "Descartaste " else "Confirmaste ") + Money.format(last.tx.amountCents) +
+                            (last.tx.merchant?.let { " · $it" }.orEmpty()),
+                        subtitle = "Toca para deshacerlo",
+                        onClick = viewModel::undoLast,
+                    )
+                }
+            }
+        }
         if (list.isEmpty()) {
             item(key = "empty") {
                 EmptyState(

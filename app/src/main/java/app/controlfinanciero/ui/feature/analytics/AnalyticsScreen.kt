@@ -244,7 +244,13 @@ fun AnalyticsScreen(
     }
     val context = LocalContext.current
 
-    ScreenScaffold(title = "Análisis") {
+    ScreenScaffold(
+        title = "Análisis",
+        help = "Cuánto gastaste e ingresaste en el mes y en qué. El mes en curso se compara con el anterior hasta el mismo día, para que la comparación sea justa.\n\n" +
+            "Toca una categoría para ver sus subcategorías y movimientos.\n\n" +
+            "No cuentan como gasto: los pasos entre tus cuentas, lo que pagaste por otra persona ni los ajustes de saldo.\n\n" +
+            "\"Gastos hormiga\" son compras chicas que se repiten y suman más de lo que parece.",
+    ) {
         item(key = "month") {
             MonthSwitcher(state.month, state.canGoForward, viewModel::previousMonth, viewModel::nextMonth, Modifier.gutter())
         }

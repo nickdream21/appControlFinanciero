@@ -1,5 +1,6 @@
 package app.controlfinanciero.ui.feature.places
 
+import kotlinx.coroutines.launch
 import android.annotation.SuppressLint
 import android.view.MotionEvent
 import androidx.compose.foundation.background
@@ -250,15 +251,24 @@ fun MapPointPicker(
     onPickPlace: ((String) -> Unit)? = null,
     /** Dónde abrir el mapa si no hay [initial]: la ciudad base o el último gasto con lugar. */
     fallback: GeoPoint? = null,
+    /** Si se da, aparece "Ir a mi ubicación"; devuelve null si no hay permiso o señal. */
+    myLocation: (suspend () -> GeoPoint?)? = null,
 ) {
     val colors = Ui.colors
     var placeName by remember { mutableStateOf<String?>(null) }
+    var offline by remember { mutableStateOf(false) }
+    var locating by remember { mutableStateOf(false) }
+    var locationFailed by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val mapView = rememberMapView()
         var map by remember { mutableStateOf<MapLibreMap?>(null) }
         val styleUrl = STYLE
 
         DisposableEffect(mapView) {
+            // Sin internet el mapa queda en gris: se avisa en vez de dejar la pantalla muda.
+            mapView.addOnDidFailLoadingMapListener { offline = true }
+            mapView.addOnDidFinishLoadingStyleListener { offline = false }
             mapView.getMapAsync { loaded ->
                 loaded.uiSettings.isRotateGesturesEnabled = false
                 loaded.uiSettings.isTiltGesturesEnabled = false
@@ -303,6 +313,8 @@ fun MapPointPicker(
             )
             Text(
                 text = when {
+                    offline -> "El mapa no cargó: revisa tu conexión. Igual puedes guardar el punto donde está el pin."
+                    locationFailed -> "No se pudo obtener tu ubicación. Mueve el mapa hasta donde gastaste."
                     placeName != null -> "Lugar: $placeName"
                     onPickPlace != null -> "Mueve el mapa hasta que el pin quede donde gastaste, o toca un local para elegirlo"
                     else -> "Mueve el mapa hasta que el pin quede donde gastaste"
@@ -329,6 +341,20 @@ fun MapPointPicker(
                     map?.cameraPosition?.target?.let { onPick(GeoPoint(it.latitude, it.longitude)) }
                     placeName?.let { onPickPlace?.invoke(it) }
                     onDismiss()
+                }
+                if (myLocation != null) {
+                    TextAction(if (locating) "Buscando tu ubicación…" else "Ir a mi ubicación") {
+                        if (!locating) scope.launch {
+                            locating = true
+                            val here = myLocation()
+                            locating = false
+                            locationFailed = here == null
+                            if (here != null) {
+                                placeName = null
+                                map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(here.latitude, here.longitude), 16.5))
+                            }
+                        }
+                    }
                 }
                 TextAction("Cancelar", onClick = onDismiss)
             }

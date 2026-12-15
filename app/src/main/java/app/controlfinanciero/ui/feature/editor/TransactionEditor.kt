@@ -178,6 +178,8 @@ data class EditorState(
     val staleLocation: Boolean = false,
     /** Consumo ya captado por el total de la compra en cuotas que se está por guardar. */
     val duplicateCharge: TransactionEntity? = null,
+    /** Aviso por revisar con el mismo monto y día que lo que se está guardando a mano. */
+    val pendingTwin: TransactionEntity? = null,
     val trips: List<TripEntity> = emptyList(),
     val tripExcluded: Boolean = false,
 ) {
@@ -344,6 +346,9 @@ class EditorViewModel @Inject constructor(
             it.copy(time = time)
         }
     }
+    /** Para "Ir a mi ubicación" en el mapa; null sin permiso o sin señal. */
+    suspend fun currentLocation(): GeoPoint? = if (location.hasPermission()) location.current(timeoutMillis = 6_000) else null
+
     fun setPoint(point: GeoPoint?) = edit { it.copy(point = point, placeName = null, locationCleared = point == null, pointIsAuto = false, staleLocation = false) }
     fun setSplit(among: Int) = edit {
         val count = among.coerceIn(1, 20)
@@ -384,11 +389,30 @@ class EditorViewModel @Inject constructor(
 
     fun dismissDuplicate() = _state.update { it.copy(duplicateCharge = null) }
 
+    fun dismissTwin() = _state.update { it.copy(pendingTwin = null) }
+
+    /** El aviso por revisar era este mismo movimiento: se confirma ese con lo elegido aquí y no se crea otro. */
+    fun confirmTwin(onDone: () -> Unit) {
+        val s = _state.value
+        val twin = s.pendingTwin ?: return
+        _state.update { it.copy(pendingTwin = null, saving = true) }
+        viewModelScope.launch {
+            repository.saveTransaction(
+                twin.copy(
+                    status = TxStatus.CONFIRMED,
+                    categoryId = if (twin.type == TxType.TRANSFER) null else s.categoryId ?: twin.categoryId,
+                    note = s.note.trim().ifEmpty { twin.note },
+                ),
+            )
+            onDone()
+        }
+    }
+
     /**
      * [replaceDuplicate] responde a la pregunta por un consumo ya captado con el total de la compra
      * en cuotas: true lo reemplaza por las cuotas, false guarda las dos, null aún no se preguntó.
      */
-    fun save(onDone: () -> Unit, replaceDuplicate: Boolean? = null) {
+    fun save(onDone: () -> Unit, replaceDuplicate: Boolean? = null, keepTwin: Boolean = false) {
         val s = _state.value
         val accountId = s.accountId ?: return
         if (!s.canSave || s.saving) return
@@ -396,6 +420,15 @@ class EditorViewModel @Inject constructor(
         _state.update { it.copy(saving = true) }
         viewModelScope.launch {
             val inInstallments = s.editing == null && s.canUseInstallments && s.installments > 1
+            // Anotar a mano algo que ya llegó como aviso lo dejaría doble al confirmar el aviso.
+            if (s.editing == null && request?.rawId == null && !inInstallments && !keepTwin) {
+                val twin = repository.pendingTwin(s.type, s.amountCents, s.date)
+                if (twin != null) {
+                    _state.update { it.copy(saving = false, pendingTwin = twin) }
+                    return@launch
+                }
+            }
+            if (keepTwin) _state.update { it.copy(pendingTwin = null) }
             if (inInstallments && replaceDuplicate == null) {
                 val captured = repository.capturedChargeFor(accountId, s.amountCents, s.date)
                 if (captured != null) {
@@ -778,6 +811,22 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
             }
         }
 
+        state.pendingTwin?.let { twin ->
+            AlertDialog(
+                onDismissRequest = viewModel::dismissTwin,
+                title = { Text("¿Es este mismo movimiento?") },
+                text = {
+                    Text(
+                        "En \"Por revisar\" ya hay un aviso de ${Money.format(twin.amountCents)} del ${Dates.shortWithTime(twin.occurredAt)}" +
+                            (twin.merchant?.let { " ($it)" }.orEmpty()) +
+                            ". Si es el mismo, se confirma ese y no se anota dos veces.",
+                    )
+                },
+                confirmButton = { TextButton(onClick = { viewModel.confirmTwin(close) }) { Text("Sí, es el mismo") } },
+                dismissButton = { TextButton(onClick = { viewModel.save(close, keepTwin = true) }) { Text("No, son dos") } },
+            )
+        }
+
         state.duplicateCharge?.let { captured ->
             AlertDialog(
                 onDismissRequest = viewModel::dismissDuplicate,
@@ -861,6 +910,7 @@ fun TransactionEditorSheet(request: EditorRequest, onDismiss: () -> Unit) {
         MapPointPicker(
             initial = state.point,
             fallback = state.nearby,
+            myLocation = viewModel::currentLocation,
             onPick = { viewModel.setPoint(it) },
             onDismiss = { showMapPicker = false },
             // El nombre del local tocado pasa a ser el comercio, si aún no se escribió uno.

@@ -128,6 +128,14 @@ class CreditCardTest {
         assertEquals(20000L, status.futureInstallmentsCents)
         assertEquals(440000L, status.availableCents)       // 5000 - 400 - 200
 
+        // Con la cuota real del banco (100 en vez de 80 de capital), los intereses de las cuotas
+        // sin facturar no restan de la línea: el banco solo cuenta el capital.
+        val plan = app.controlfinanciero.data.db.InstallmentPlanEntity(
+            id = 9, accountId = 1, description = "Compra", totalCents = 16000, installments = 2,
+            firstChargeEpochDay = LocalDate.of(2027, 1, 11).toEpochDay(), installmentCents = 10000,
+        )
+        assertEquals(444000L, CreditCard.status(card, txs, today, at(today), zone, listOf(plan)).availableCents)
+
         val projection = CreditCard.projection(1, txs, at(today), months = 3, zone = zone)
         assertEquals(
             listOf(YearMonth.of(2026, 12) to 0L, YearMonth.of(2027, 1) to 10000L, YearMonth.of(2027, 2) to 10000L),
